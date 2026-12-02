@@ -10,6 +10,11 @@ public final class WifiPowerTest {
         check("no driver or no root: leave it", !WifiPower.needsReload("cat: No such file or directory"));
         check("nothing read", !WifiPower.needsReload(null) && !WifiPower.needsReload(""));
 
+        check("bus at another speed needs a reload", WifiPower.clockWrong("25000000\n"));
+        check("bus already right", !WifiPower.clockWrong(WifiPower.SDIO_HZ + "\n"));
+        check("clock unreadable: leave it", !WifiPower.clockWrong(null) && !WifiPower.clockWrong("")
+                && !WifiPower.clockWrong("cat: " + WifiPower.SDIO_CLOCK + ": No such file or directory\n"));
+
         check("reloaded without power saving", WifiPower.reloaded("N\n"));
         check("reload fell back to defaults", !WifiPower.reloaded("Y\n"));
         check("driver missing after reload",
@@ -25,7 +30,8 @@ public final class WifiPowerTest {
         check("Wi-Fi comes back on whatever happened",
                 script.indexOf("svc wifi enable") > script.lastIndexOf("fi;"));
         check("reports the result last", script.trim().endsWith("cat " + WifiPower.PS_PARAM));
-        int clock = script.indexOf("echo 25000000 > " + WifiPower.SDIO_CLOCK);
+        check("runs the bus at 12.5 MHz", WifiPower.SDIO_HZ == 12_500_000L);
+        int clock = script.indexOf("echo 12500000 > " + WifiPower.SDIO_CLOCK);
         check("slows the bus after the driver loads, before Wi-Fi is back",
                 clock > script.lastIndexOf("fi;") && clock < script.indexOf("svc wifi enable"));
 

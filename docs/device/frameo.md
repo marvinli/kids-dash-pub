@@ -30,7 +30,7 @@ this within minutes; write the backlight directly instead. Wi-Fi off/on alone
 may not recover the chip. A driver reload or reboot can restore connectivity.
 
 The shell's `WifiPower` and `OutagePolicy` handle recovery: they reload the driver
-with power saving disabled (`ps_on=0`) and lower the SDIO clock to 25 MHz before
+with power saving disabled (`ps_on=0`) and lower the SDIO clock to 12.5 MHz before
 bringing Wi-Fi back. Reloads retry with backoff and can run with the screen dark;
 a reboot is a fallback only with the screen lit. On a wedged chip `rmmod` can
 block in the kernel, so the reload bounds the driver swap and always switches

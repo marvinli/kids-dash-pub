@@ -318,7 +318,8 @@ chip) before it switches Wi-Fi on again, and the watchdog stops waiting for a
 reload that has not returned after three minutes.
 
 `WifiPower` also reloads the AIC driver once per boot with `ps_on=0` and a
-25 MHz SDIO clock. The driver cannot change power saving at runtime. A failed
+12.5 MHz SDIO clock (at 25 MHz a failing chip logged SDIO read errors before
+most drops). The driver cannot change power saving at runtime. A failed
 startup reload is remembered; the watchdog handles subsequent recovery.
 
 Alerts: the watch function emails (SNS) when a frame has been quiet for an

@@ -21,12 +21,15 @@ final class WifiPower {
     /**
      * The Wi-Fi chip's SDIO bus clock (debugfs). The kernel runs it at 50 MHz;
      * a Rockchip board with the same kind of SDIO Wi-Fi was made stable by
-     * halving it (linux-rockchip, Sonoff iHost, 2025), so this tries 25 MHz.
+     * halving it (linux-rockchip, Sonoff iHost, 2025). At 25 MHz a failing
+     * chip still logged `sdio recv pkt fail` before most drops; at 12.5 MHz
+     * those errors stopped and drops came 5-10x less often (2026-12-02), and
+     * the bus is still far faster than the frame's Wi-Fi traffic.
      * Loading the driver resets it, and changing it under traffic drops the
      * link, so it is set after insmod and before Wi-Fi comes back on.
      */
     static final String SDIO_CLOCK = "/sys/kernel/debug/mmc1/clock";
-    static final long SDIO_HZ = 25_000_000L;
+    static final long SDIO_HZ = 12_500_000L;
     /**
      * Android mounts debugfs at boot and opens it to 0755. Mounting it again
      * re-applies the default 0700 to the one shared debugfs, and then every
@@ -63,6 +66,20 @@ final class WifiPower {
     /** What `cat PS_PARAM` printed: "Y" needs a reload; anything else (N, missing, no root) does not. */
     static boolean needsReload(String psOn) {
         return psOn != null && psOn.trim().equals("Y");
+    }
+
+    /**
+     * Whether `cat SDIO_CLOCK` shows the bus at another speed than SDIO_HZ:
+     * an update that changed SDIO_HZ arrives with power saving already off,
+     * and only a reload sets the clock safely. Unreadable: leave it.
+     */
+    static boolean clockWrong(String clockHz) {
+        if (clockHz == null) return false;
+        try {
+            return Long.parseLong(clockHz.trim()) != SDIO_HZ;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     /** Whether the reload left the driver loaded with power saving off. */
@@ -118,10 +135,14 @@ final class WifiPower {
         return t.endsWith("N") || t.endsWith("Y");
     }
 
-    /** "already" (nothing to do), "off" (reloaded), or "failed". Blocking: a worker thread. */
+    /**
+     * "already" (power saving off and the bus at SDIO_HZ), "off" (reloaded),
+     * or "failed". Blocking: a worker thread.
+     */
     static String ensureOff(File scratchDir) {
         String before = SystemLog.capture(Arrays.asList("su", "-c", "cat " + PS_PARAM), scratchDir, 10);
-        if (!needsReload(before)) return "already";
+        String clock = SystemLog.capture(Arrays.asList("su", "-c", "cat " + SDIO_CLOCK), scratchDir, 10);
+        if (!needsReload(before) && !clockWrong(clock)) return "already";
         String after = SystemLog.capture(Arrays.asList("su", "-c", reloadScript()), scratchDir, RELOAD_TIMEOUT_S);
         return reloaded(after) ? "off" : "failed";
     }
