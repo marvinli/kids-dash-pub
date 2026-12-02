@@ -23,11 +23,12 @@ special days, and a chore checklist the kids tap.
 | What                                                              | Where                                             | Written by                                             |
 | ----------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------ |
 | Dated events (activities, field trips, playdates, no-school days) | Google Calendar                                   | the agent via a Calendar connector, or people directly |
+| Families (id, name)                                               | DynamoDB `FAMILY`                                 | `POST /admin/families` (operator), MCP `create_family` |
 | Family settings: kids, their calendars, timezone, location        | DynamoDB `SETTINGS`                               | MCP `update_settings`                                  |
 | Chores per kid                                                    | DynamoDB `CHORE#<kid>`                            | MCP chore tools; the frame (add only)                  |
 | Dated notes ("Library book goes back today")                      | DynamoDB `NOTE#<date>`                            | MCP note tools                                         |
 | Chore check-offs                                                  | DynamoDB `DONE#<date>`                            | the frame                                              |
-| Kid photos                                                        | private S3 bucket                                 | MCP `set_kid_photo`                                 |
+| Kid photos                                                        | private S3 bucket                                 | MCP `set_kid_photo`                                    |
 | Devices, each frame's own settings, reported app version          | DynamoDB `DEVICE` (hashed tokens)                 | MCP device tools; the frame (`X-Frame-Version`)        |
 | Slideshow mirrors (one per Drive folder in use)                   | DynamoDB `SNAPSHOT/SLIDES#<folder>`, S3 `slides/` | the sync Lambda                                        |
 | Slideshow video conversions (kept 30 days)                        | DynamoDB `VIDEO`, S3 `slides/<sha256>.mp4`        | the converter Lambda, started by the sync              |
@@ -38,6 +39,52 @@ special days, and a chore checklist the kids tap.
 Google Calendar is the source of truth for anything with a date because people
 already read and edit it on their phones, and mistakes are fixed there. Things a
 calendar models badly (chores, completion, notes, photos) live in DynamoDB.
+
+Every row above except the app release, backdrop art and devices belongs to
+one family and is stored under that family (next section).
+
+## Families
+
+One deployment serves several families. A family is a registry row
+(`FAMILY/<id>`: id, name) and everything of its own: settings (so its kids,
+their calendars, timezone, location, sleep and slideshow folder), chores,
+notes, check-offs, calendar/weather/trivia/"on this day"/slide snapshots,
+counters, outage reports, the watch state, video conversions, kid photos and
+slides. Shared by all: the app release, the place lists, backdrop art, the
+signing key, and the device table (tokens are looked up by id; each record
+names its family).
+
+Isolation is by construction, not by checks in each use case:
+
+- DynamoDB: a family's rows are under `FAM#<id>#<partition>`; the stores a
+  family's services get are built on `Table.forFamily(id)` and have no handle
+  on another prefix (`adapters/dynamo.ts`). The bucket: a family's objects are
+  under `families/<id>/`, through `familyPhotos` (`services/family-scope.ts`).
+  Credentials: `familyDevices` shows a family only its own and refuses writes
+  to anyone else's.
+- `handlers/wiring.ts` builds `forFamily(id)`, one set of services per family.
+  Services themselves know nothing of families.
+- Who picks the family: a frame's token (its device record's `familyId`, put
+  in the authorizer context); a hosted-MCP sign-in (its one
+  `family-<id>` Cognito group); an IAM admin caller (the `{familyId}` in
+  `/admin/families/{familyId}/…`, which must exist). The local MCP and CLI
+  take it from `KIDS_DASH_FAMILY` and add it to short paths (`FamilyAdmin` in
+  `mcp/transport.ts`).
+- Google: one service account reads every family's calendars and folders, so a
+  `CLAIM/<calendar|folder>:<id>` row records the one family that uses each.
+  Saving settings or a frame's folder claims what it names first and is
+  refused (`409`) if another family holds it; what a family stops using is
+  released (`FamilyClaims`).
+
+The sync and watch run every family at once on their schedule; one family
+failing is logged with its id and does not affect the others. Trivia and "on
+this day" are fetched per family (each by its own local date); the place
+candidate lists are cached once for all. Alerts carry a `familyId` attribute,
+so SNS subscriptions filter by family. Video conversions are started with the
+family id and stored in its part of the bucket.
+
+`packages/api/src/migrate/families.ts` moves a deployment from before
+families into one (docs/operations.md, "Moving a single-family deployment").
 
 ## Calendar conventions
 
@@ -138,6 +185,30 @@ This is why the service account's token asks for the read-write
 `calendar.events` scope (Drive stays `drive.readonly`); it owns the Kids
 calendars, so no domain-wide delegation or extra consent is involved.
 
+## Today's columns and the camera
+
+Beside the weather, Today shows one column per kid unless settings `today`
+lists the columns (1 to 3, in order): `{kind: "kid", kidId}` or
+`{kind: "camera", title}`. Kids left out keep their week and chores. The
+bundle carries the resolved list as `columns` (bundles from before it have
+none, and the page then shows every kid).
+
+A camera column shows the frame's own live camera. Its address and login are
+never in settings, the bundle or the admin API: a camera is on the family's
+home network, so it is set up on the frame itself (`frame.mjs camera`, kept
+in the app's private prefs like the token). The page stays offline and video
+stays out of the WebView: the page reports where the column's window is
+(`setCameraRect`, or "" when it is not showing: another screen, or a sheet
+open), and the shell (`CameraFeed`) plays the camera's RTSP stream with
+Android's MediaPlayer (hardware H.264, muted) in a SurfaceView laid over
+that window, letterboxed to the stream's shape. The SurfaceView is a media
+overlay above the whole window, so the shell removes it during sleep and the
+slideshow, and the page clears the rect under sheets. The page shows the
+shell's state under the video (`setCamera`: none, connecting, live, error).
+A failure, or no picture within 20 s, retries with backoff (3 s up to a
+minute). Use the camera's sub-stream: the frame shows it at about 550 px
+wide, and main streams (several megapixels, often H.265) are wasted work.
+
 ## The rail and the joke of the day
 
 Today's right edge is a rail of round buttons: the photos on top (when the
@@ -219,8 +290,8 @@ after an outage of five minutes or more it posts `FrameIncidentInput` (core
 `contract.ts`) to `POST /v1/incidents`; shorter blips are dropped. The API
 stores the report (`INCIDENT` rows, 90 days, at most 12 per frame per hour) and
 logs it as a `frame was offline` warning, so CloudWatch has every one with the
-frame's id and name. `list_incidents` / `GET /admin/incidents` lists them
-without logs; `get_incident` / `GET /admin/incidents/{id}` includes the log.
+frame's id and name. `list_incidents` / `GET /admin/families/{familyId}/incidents` lists them
+without logs; `get_incident` / `.../incidents/{id}` includes the log.
 
 Wi-Fi states: `connected` (on the network, API unreachable: the internet or
 the API was down), `disconnected` (not on Wi-Fi, but networks are around or
@@ -237,6 +308,14 @@ it never reboots with a dark screen or while Wi-Fi settings are open, and acts
 at most once an hour. Outages of ten minutes keep a network log excerpt even
 before a reboot, so the next report retains evidence after a power cycle.
 See [the frame guide](device/frameo.md#wi-fi-reliability).
+
+Wi-Fi switched off is switched back on, at app start and at every watchdog
+check, unless a reload is running or Wi-Fi settings are open. A reload switches
+Wi-Fi off first, and Android keeps that setting across reboots: a reload that
+never finished once left a frame offline through several power cycles. So the
+reload waits at most 30 s for the driver swap (`rmmod` can hang on a wedged
+chip) before it switches Wi-Fi on again, and the watchdog stops waiting for a
+reload that has not returned after three minutes.
 
 `WifiPower` also reloads the AIC driver once per boot with `ps_on=0` and a
 25 MHz SDIO clock. The driver cannot change power saving at runtime. A failed
@@ -275,7 +354,7 @@ converted videos can reach tens of MB and need the same Wi-Fi pacing.
 The sync mirrors every slideshow folder in use (the family's plus each active
 frame's override) under `slides/<sha256>.<ext>`; a file shared by folders is
 stored once and deleted only when no folder in use refers to it. The admin
-preview (`GET /admin/bundle`) is the family view unless `?deviceId=` is given.
+preview (`GET /admin/families/{familyId}/bundle`) is the family view unless `?deviceId=` is given.
 
 Videos are converted before the frame sees one: its decoder plays 8-bit H.264
 up to 1080p, not the 10-bit HDR HEVC phones record. The sync never downloads a
@@ -326,23 +405,35 @@ there when the app does not have it, and tells the page what it has
 (`setArt`). A painting joins the rotation once all six of its files are in,
 so a frame that just installed shows fewer paintings for a few minutes.
 
+The Today rail's Art button opens a background browser. It shows one available
+painting at a time filling the frame, with previous/next buttons and day, dusk
+and night views overlaid. Text and button colors follow that painting variant's
+measured header brightness; translucent button faces keep controls readable.
+Only paintings whose six files are on the frame appear; downloads refresh the
+open browser without changing its selection. Closing it (or leaving it idle
+for 45 seconds) returns to the normal automatic background rotation.
+
 ## Security
 
 - The frame holds one device token (`<deviceId>.<secret>`, 256-bit secret). Only
   its SHA-256 is stored; a Lambda authorizer checks it in constant time. A token
   can read the bundle, fetch photos and the app build named in it, report its
   app version and its outages, record chore check-offs, add a chore, and add an event
-  to the family's Kids calendars, and nothing else. Revoke a device
-  with the MCP. Agent credentials cannot reach device or app routes.
+  to the family's Kids calendars, and nothing else, all within its own family.
+  Revoke a device with the MCP. Agent credentials cannot reach device or app
+  routes.
 - The admin API uses IAM auth (SigV4). The MCP signs with the caller's local AWS
   credentials; nothing is exposed without them.
 - The hosted MCP (`/mcp`) accepts only OAuth sign-ins: Cognito access tokens
-  with the MCP scope, from an admin-made account in the `dashboard` group.
-  Agent and device tokens are refused there.
+  with the MCP scope, from an admin-made account in the `dashboard` group and
+  exactly one `family-<id>` group. Its tools reach that family's routes only
+  (not its frames' credentials, nor the family registry). Agent and device
+  tokens are refused there.
 - The Google service account key lives in Secrets Manager and is read by the
   functions that call Google: sync, admin and MCP (`sync_now`), and device
   (frame-added events). It can read and add events on the Kids calendars it
-  owns and read the shared Drive folders, and nothing else.
+  owns and read the shared Drive folders, and nothing else. It serves every
+  family, so calendar and folder claims keep each one to a single family.
 - Photos are in a private bucket (no public access, TLS only); the device API
   answers a photo request with a five-minute presigned URL, and the bundle carries
   each photo's SHA-256 so the frame can check what it downloaded.

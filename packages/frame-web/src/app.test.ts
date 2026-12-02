@@ -2,11 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ADD_CLOSE_MS, App, IDLE_RETURN_MS, SHEET_CLOSE_MS } from "./app";
 import type { NativeBridge } from "./bridge";
 import { boot, fitStage } from "./main";
+import { backdropFiles } from "./sky";
 import { sampleBundle } from "./test-bundle";
 
 // A fixed art manifest, so these tests do not change as new paintings ship.
 vi.mock("./backdrops.json", () => ({
-  default: { fall: { day: 0.84, dusk: 0.39, night: 0.05 } },
+  default: {
+    fall: { day: 0.84, dusk: 0.39, night: 0.05 },
+    winter: { day: 0.03, dusk: 0.39, night: 0.05 },
+  },
 }));
 
 const texts = (root: ParentNode, selector: string) =>
@@ -33,6 +37,68 @@ function setup() {
 }
 
 describe("App", () => {
+  it("browses backgrounds and light variants without changing automatic rotation", () => {
+    const t = setup();
+    const bundle = sampleBundle();
+    t.app.render(JSON.stringify(bundle));
+    const original = t.root.style.getPropertyValue("--backdrop-image");
+    t.click('[data-action="backgrounds"]');
+    const preview = () => t.root.querySelector<HTMLElement>(".backgrounds-painting");
+    expect(preview()?.getAttribute("aria-label")).toBe("Fall, day");
+    expect(t.root.querySelector(".backgrounds-sheet")?.getAttribute("data-ink")).toBe("dark");
+    t.click('[data-action="background-step"][data-step="-1"]');
+    expect(preview()?.getAttribute("aria-label")).toBe("Winter, day");
+    // A dark painting needs light text even in its day variant.
+    expect(t.root.querySelector(".backgrounds-sheet")?.getAttribute("data-ink")).toBe("light");
+    t.click('[data-action="background-light"][data-light="night"]');
+    expect(preview()?.style.backgroundImage).toContain("bg-winter-night.webp");
+    expect(t.root.querySelector(".backgrounds-sheet")?.getAttribute("data-ink")).toBe("light");
+    t.app.render(JSON.stringify(bundle));
+    expect(preview()?.getAttribute("aria-label")).toBe("Winter, night");
+    t.click('[data-action="background-step"][data-step="1"]');
+    expect(preview()?.getAttribute("aria-label")).toBe("Fall, night");
+    t.click('[data-action="background-light"][data-light="dusk"]');
+    expect(preview()?.style.backgroundImage).toContain("bg-fall-dusk.webp");
+    expect(t.root.querySelector(".backgrounds-sheet")?.getAttribute("data-ink")).toBe("dark");
+    t.click(".backgrounds-sheet");
+    expect(t.app.openDetails).toBe("backgrounds");
+    t.click('[data-action="close-sheet"]');
+    expect(t.root.style.getPropertyValue("--backdrop-image")).toBe(original);
+    t.click('[data-action="backgrounds"]');
+    expect(preview()?.getAttribute("aria-label")).toBe("Fall, day");
+    t.advance(SHEET_CLOSE_MS);
+    t.app.tick();
+    expect(t.app.openDetails).toBeNull();
+  });
+
+  it("refreshes the browser as complete paintings arrive, preserving the selection", () => {
+    const t = setup();
+    t.app.render(JSON.stringify(sampleBundle()));
+    t.app.setArt("[]");
+    t.click('[data-action="backgrounds"]');
+    expect(t.root.querySelector(".backgrounds-painting")).toBeNull();
+    expect(t.root.querySelector(".backgrounds-top")?.textContent).toContain("getting ready");
+    const winter = backdropFiles("winter");
+    t.app.setArt(JSON.stringify(winter.slice(0, -1)));
+    expect(t.root.querySelector(".backgrounds-painting")).toBeNull();
+    t.app.setArt(JSON.stringify(winter));
+    expect(t.root.querySelector(".backgrounds-painting")?.getAttribute("aria-label")).toBe(
+      "Winter, day",
+    );
+    expect(
+      t.root.querySelector<HTMLButtonElement>('[data-action="background-step"]')?.disabled,
+    ).toBe(true);
+    t.app.setArt(JSON.stringify([...winter, ...backdropFiles("fall")]));
+    expect(t.root.querySelector(".backgrounds-painting")?.getAttribute("aria-label")).toBe(
+      "Winter, day",
+    );
+    expect(t.root.querySelector(".backgrounds-top p")?.textContent).toBe("2 of 2");
+    t.app.setArt(JSON.stringify(backdropFiles("fall")));
+    expect(t.root.querySelector(".backgrounds-painting")?.getAttribute("aria-label")).toBe(
+      "Fall, day",
+    );
+  });
+
   it("shows a splash until the first bundle, then renders all screens and the clock", () => {
     const t = setup();
     expect(t.root.querySelector(".splash")).not.toBeNull();
@@ -911,3 +977,68 @@ function type(t: { root: HTMLElement }, selector: string, value: string) {
   field.value = value;
   field.dispatchEvent(new Event("input", { bubbles: true }));
 }
+
+describe("App camera", () => {
+  function cameraSetup() {
+    const t = setup();
+    const setCameraRect = vi.fn();
+    (t.native as NativeBridge).setCameraRect = setCameraRect;
+    const bundle = {
+      ...sampleBundle(),
+      columns: [
+        { kind: "kid", kidId: "maya" },
+        { kind: "camera", title: "Front door" },
+      ],
+    };
+    return { ...t, setCameraRect, bundle };
+  }
+
+  it("tells the shell where the camera window is, only on Today with no sheet open", () => {
+    const t = cameraSetup();
+    t.app.render(JSON.stringify(t.bundle));
+    const sent = () => t.setCameraRect.mock.calls.map((c) => c[0]);
+    expect(sent()).toHaveLength(1);
+    expect(JSON.parse(sent()[0])).toEqual({
+      x: expect.any(Number),
+      y: expect.any(Number),
+      width: expect.any(Number),
+      height: expect.any(Number),
+    });
+    // Unchanged: nothing more is sent.
+    t.app.render(JSON.stringify(t.bundle));
+    expect(sent()).toHaveLength(1);
+    // A sheet hides it, closing the sheet brings it back.
+    t.click('[data-action="backgrounds"]');
+    expect(sent().at(-1)).toBe("");
+    t.click('[data-action="close-sheet"]');
+    expect(sent().at(-1)).not.toBe("");
+    // Another screen hides it.
+    t.click('[data-action="go"][data-screen="week"]');
+    expect(sent().at(-1)).toBe("");
+  });
+
+  it("shows what the shell says about the camera, and ignores nonsense", () => {
+    const t = cameraSetup();
+    t.app.render(JSON.stringify(t.bundle));
+    const message = () => t.root.querySelector("[data-camera-message]")?.textContent;
+    expect(message()).toBe("No camera on this frame");
+    t.app.setCamera("live");
+    expect(message()).toBe("");
+    expect(t.root.querySelector(".camera-live")).not.toBeNull();
+    // Kept across re-renders.
+    t.app.render(JSON.stringify(t.bundle));
+    expect(t.root.querySelector(".camera-live")).not.toBeNull();
+    t.app.setCamera("exploded");
+    expect(t.log).toHaveBeenCalledWith("Ignoring camera state exploded");
+    expect(t.root.querySelector(".camera-live")).not.toBeNull();
+  });
+
+  it("sends nothing to shells without cameras or bundles without one", () => {
+    const t = cameraSetup();
+    t.app.render(JSON.stringify(sampleBundle()));
+    expect(t.setCameraRect).toHaveBeenCalledWith("");
+    const plain = setup();
+    plain.app.render(JSON.stringify(t.bundle));
+    expect(plain.root.querySelector("[data-camera-window]")).not.toBeNull();
+  });
+});

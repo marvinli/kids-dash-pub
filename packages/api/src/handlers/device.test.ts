@@ -241,11 +241,11 @@ describe("device API", () => {
     expect(
       (await call("GET /v1/photos/{kidId}", { pathParameters: { kidId: "maya" } })).statusCode,
     ).toBe(404);
-    await w.services.photos.setPhoto("maya", { contentType: "image/jpeg", dataBase64: JPEG_B64 });
+    await w.home.photos.setPhoto("maya", { contentType: "image/jpeg", dataBase64: JPEG_B64 });
     const result = await call("GET /v1/photos/{kidId}", { pathParameters: { kidId: "maya" } });
     expect(result.statusCode).toBe(302);
     expect(result.headers?.location).toMatch(
-      /^https:\/\/photos\.example\/photos\/maya\/.+\?ttl=300$/,
+      /^https:\/\/photos\.example\/families\/oak\/photos\/maya\/.+\?ttl=300$/,
     );
   });
 
@@ -268,7 +268,7 @@ describe("device API", () => {
       pathParameters: { sha256: "a".repeat(64) },
     });
     expect(ok.statusCode).toBe(302);
-    expect(ok.headers?.location).toBe("https://photos.example/slides/aaa.jpg?ttl=300");
+    expect(ok.headers?.location).toBe("https://photos.example/families/oak/slides/aaa.jpg?ttl=300");
     const missing = await call("GET /v1/slides/{sha256}", {
       pathParameters: { sha256: "b".repeat(64) },
     });
@@ -371,5 +371,49 @@ describe("device API", () => {
     const { w, call } = setup();
     expect(Object.keys(deviceRoutes(w.services)).sort()).toEqual([...DEVICE_ROUTES].sort());
     expect((await call("GET /admin/settings")).statusCode).toBe(404);
+  });
+});
+
+describe("device API across families", () => {
+  it("serves a frame its own family's dashboard and writes only there", async () => {
+    const w = fakeWorld();
+    const rivera = w.addFamily("rivera", {
+      ...FAMILY,
+      kids: [{ id: "lola", name: "Lola", color: "green", calendarId: null, photo: null }],
+      sharedCalendarIds: [],
+    });
+    w.devices.items.set("0123456789abcdef", deviceRecord({ familyId: "rivera" }));
+    const handle = createDeviceHandler(() => w.services);
+    const call = (routeKey: string, options = {}) =>
+      handle(httpEvent<DeviceEvent>(routeKey, { familyId: "rivera", ...options }));
+
+    const bundle = await call("GET /v1/bundle");
+    const envelope = BundleEnvelope.parse(JSON.parse(String(bundle.body)));
+    const payload = DashboardBundle.parse(
+      JSON.parse(Buffer.from(envelope.payload, "base64url").toString("utf8")),
+    );
+    expect(payload.kids.map((k) => k.name)).toEqual(["Lola"]);
+
+    // Home's kid is unknown here; Lola's check-off lands in Rivera's store only.
+    await rivera.chores.put({
+      id: "bed",
+      kidId: "lola",
+      title: "Bed",
+      sticker: "bed",
+      period: "morning",
+      days: [],
+      order: 0,
+    });
+    const done = { date: "2026-11-16", done: true };
+    expect(
+      (
+        await call("PUT /v1/chores/{kidId}/{choreId}", {
+          pathParameters: { kidId: "lola", choreId: "bed" },
+          body: done,
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect(await rivera.completions.listDone("2026-11-16")).toEqual(new Set(["lola/bed"]));
+    expect(await w.completions.listDone("2026-11-16")).toEqual(new Set());
   });
 });

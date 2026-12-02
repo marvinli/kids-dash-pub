@@ -8,7 +8,15 @@ import {
   weekdayOf,
   weekStart,
 } from "../dates";
-import type { Chore, Kid, Note, Owner, PlannedEvent, Settings } from "../family";
+import {
+  type Chore,
+  type Kid,
+  type Note,
+  type Owner,
+  type PlannedEvent,
+  type Settings,
+  todayColumns,
+} from "../family";
 import { defaultBadge } from "../stickers";
 import type { Weather } from "../weather";
 import {
@@ -98,6 +106,7 @@ export function assembleBundle(input: BundleInputs): DashboardBundle {
     location: settings.location?.name ?? null,
     weather: input.weather,
     kids: settings.kids.map((kid) => buildKid(kid, today, events, input)),
+    columns: todayColumns(settings),
     familyNotes: input.notes
       .filter((n) => n.date === today && n.owner.kind === "everyone")
       .map(({ id, text }) => ({ id, text })),

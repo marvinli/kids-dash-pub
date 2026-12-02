@@ -5,10 +5,11 @@ Rockchip RK3326). These notes describe tested hardware behavior and routine
 operation with authenticated Wi-Fi ADB and root via the vendor `su`. Verify
 firmware and hardware details on your own device.
 
-A stock Frameo does not provide ADB or root. Enabling them is firmware-specific
-and is not covered by this repository. The connection instructions below assume
-you have already enabled ADB and authorized your computer. Keep any recovery
-images, bootloader backups and authorization material private and out of Git.
+A stock Frameo does not provide ADB or root access. For initial setup on the
+tested firmware, see [SD card ADB setup](frameo-sd-adb.md). The connection
+instructions below assume you have already enabled ADB and authorized your
+computer. Keep recovery images, bootloader backups and authorization material
+private and out of Git.
 
 ## Hardware and software
 
@@ -31,7 +32,11 @@ may not recover the chip. A driver reload or reboot can restore connectivity.
 The shell's `WifiPower` and `OutagePolicy` handle recovery: they reload the driver
 with power saving disabled (`ps_on=0`) and lower the SDIO clock to 25 MHz before
 bringing Wi-Fi back. Reloads retry with backoff and can run with the screen dark;
-a reboot is a fallback only with the screen lit. These mitigations do not
+a reboot is a fallback only with the screen lit. On a wedged chip `rmmod` can
+block in the kernel, so the reload bounds the driver swap and always switches
+Wi-Fi back on; the shell also switches Wi-Fi on whenever it finds it off. A frame
+that stays offline across power cycles with an empty Wi-Fi list may have Wi-Fi
+switched off: check the switch in Settings → Wi-Fi. These mitigations do not
 eliminate every drop. Use `list_incidents`, `get_incident` and the `Watchdog:` log
 lines to inspect your own device's behavior.
 

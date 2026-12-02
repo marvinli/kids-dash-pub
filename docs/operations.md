@@ -2,13 +2,13 @@
 
 ## Where things run
 
-| What                 | Where                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------ |
-| AWS account / region | Your AWS account and region (select with `AWS_PROFILE`, `AWS_REGION` and `CDK_DEFAULT_REGION`)                      |
-| Stacks               | `KidsDash-Data` (stateful, everything retained) and `KidsDash-Api`                         |
-| API                  | `<ApiUrl>` (stack output `ApiUrl`)           |
-| Logs                 | CloudWatch log groups of the `KidsDash-Api-*Function*` Lambdas, JSON lines, one month |
-| Frame                | `dev.kidsdash.frame` on the Frameo, Home app; see `docs/device/frameo.md`                  |
+| What                 | Where                                                                                          |
+| -------------------- | ---------------------------------------------------------------------------------------------- |
+| AWS account / region | Your AWS account and region (select with `AWS_PROFILE`, `AWS_REGION` and `CDK_DEFAULT_REGION`) |
+| Stacks               | `KidsDash-Data` (stateful, everything retained) and `KidsDash-Api`                             |
+| API                  | `<ApiUrl>` (stack output `ApiUrl`)                                                             |
+| Logs                 | CloudWatch log groups of the `KidsDash-Api-*Function*` Lambdas, JSON lines, one month          |
+| Frame                | `dev.kidsdash.frame` on the Frameo, Home app; see `docs/device/frameo.md`                      |
 
 ## Deploy
 
@@ -23,10 +23,65 @@ yet; CI (`.github/workflows/ci.yml`) runs lint, tests and a synth.
 Check that your IAM credentials can request an assembled dashboard bundle:
 
 ```sh
-export AWS_PROFILE="<your-profile>" KIDS_DASH_API_URL=<ApiUrl>
+export AWS_PROFILE="<your-profile>" KIDS_DASH_API_URL=<ApiUrl> KIDS_DASH_FAMILY=<family id>
 pnpm --filter @kids-dash/mcp build
 node packages/mcp/dist/cli.js call GET /admin/bundle
 ```
+
+With `KIDS_DASH_FAMILY` set, the CLI expands short family paths
+(`/admin/bundle` → `/admin/families/<id>/bundle`); full paths always work.
+
+## Families
+
+One deployment serves several families, each kept apart: its own settings
+(kids, calendars, timezone, location, slideshow folder), chores, notes,
+check-offs, snapshots, photos, frames, outage reports and alerts. A frame's
+token, a signed-in person and every admin route belong to exactly one family.
+See "Families" in docs/architecture.md for how.
+
+Add a family (the id is a lowercase slug, at most 24 characters, never changed):
+
+```sh
+export AWS_PROFILE="<your-profile>" KIDS_DASH_API_URL=<ApiUrl>
+node packages/mcp/dist/cli.js call POST /admin/families '{"id":"<id>","name":"<name>"}'
+export KIDS_DASH_FAMILY=<id>
+node packages/mcp/dist/cli.js call PUT /admin/settings '{"timezone":"…","kids":[…]}'
+node scripts/google/setup-calendars.mjs --share-with <their google email>
+```
+
+Then register their frame (`register_device` from a local MCP with that
+`KIDS_DASH_FAMILY`), give their people access (below, with their family's
+group), and, if they want alerts, subscribe them with a filter (below).
+The same frame app build serves every family; nothing family-specific is
+built into it.
+
+A calendar or Drive folder belongs to one family at a time: naming one that
+another family uses in settings is refused (`409`). Kids' calendars made by
+`setup-calendars.mjs` are named `Kids · <kid> · <family id>`.
+
+### Moving a single-family deployment to families
+
+Before this version, a deployment held one family's data without a family id.
+`packages/api/scripts/migrate-families.mjs` copies it into a family. Copies
+never overwrite, so it is safe to run more than once:
+
+```sh
+export AWS_PROFILE="<your-profile>" AWS_REGION=<region>
+FN=$(aws cloudformation describe-stacks --stack-name KidsDash-Api \
+  --query "Stacks[0].Outputs[?OutputKey=='AdminFunctionName'].OutputValue" --output text)
+M="node packages/api/scripts/migrate-families.mjs --family <id> --name <name> --function $FN"
+$M --dry-run      # what it would do
+$M                # 1. copy, before deploying (the old version keeps running)
+pnpm run deploy   # 2. the new version reads from the family
+$M                # 3. again: rows written in between, and frames still without a family
+# later, once everything looks right:
+$M --cleanup      # 4. delete the old copies (only those that were copied)
+```
+
+Step 3 matters: until a frame's credential has a family, it gets `401` (the
+frame keeps showing its last bundle). Add `KIDS_DASH_FAMILY` to `.mcp.json`
+and give hosted-MCP users their family group (below). The migration exits
+non-zero if a calendar or folder is already claimed by another family.
 
 ## MCP servers for agents
 
@@ -43,15 +98,19 @@ metadata (`/.well-known/oauth-protected-resource[/mcp]`,
 `/.well-known/oauth-authorization-server`) sends sign-in and tokens to the
 Cognito pool's hosted login (stack outputs `McpUserPoolId`, `McpLoginUrl`) and
 registration to `POST /oauth/register`, which creates a public PKCE app client
-in the pool, only for Claude's callbacks (`https://claude.ai|claude.com/api/mcp/auth_callback`)
+in the pool, only for Claude's callbacks (`https://claude.ai|claude.com/api/mcp/auth_callback`),
+the Gemini app's custom-app callbacks (`https://oauth-redirect.googleusercontent.com/r/…`)
 or `http://localhost`, one per set of redirect URIs, at most 50. Access tokens
 last an hour, refresh tokens 90 days. The pool is Essentials tier (free under
 10,000 monthly users).
 
-People sign in with Google. Access is by role: an account an admin made, in the
-`dashboard` group, looked up by the token's `sub` (Cognito leaves
+People sign in with Google. Access is by role and family: an account an admin
+made, in the `dashboard` group and in exactly one `family-<familyId>` group,
+looked up by the token's `sub` (Cognito leaves
 `cognito:groups` out of tokens from linked Google sign-ins) and cached for five
-minutes; `/mcp` refuses accounts outside the group. Refusals are logged as
+minutes; `/mcp` refuses accounts outside the role group, or in no family
+group or several. A signed-in person's tools manage their family only; the
+family registry and other families' routes are refused even in-process. Refusals are logged as
 "access token refused" with the reason in the MCP function's log group. Nobody can sign
 themselves up, and a Google sign-in creates nothing: the pool's pre-sign-up
 trigger lets a first Google sign-in through only when its verified address
@@ -78,6 +137,9 @@ aws cognito-idp admin-create-user --user-pool-id $POOL --username <email> \
   --user-attributes Name=email,Value=<email> Name=email_verified,Value=true \
   --message-action SUPPRESS
 aws cognito-idp admin-add-user-to-group --user-pool-id $POOL --username <email> --group-name dashboard
+# Once per family:
+aws cognito-idp create-group --user-pool-id $POOL --group-name family-<familyId>
+aws cognito-idp admin-add-user-to-group --user-pool-id $POOL --username <email> --group-name family-<familyId>
 ```
 
 Take it away with `admin-remove-user-from-group` (tokens already issued work
@@ -163,8 +225,43 @@ AWS_PROFILE="<your-profile>" aws sns subscribe --topic-arn <AlertTopicArn> \
   --protocol email --notification-endpoint <address>
 ```
 
+Every alert carries a `familyId` message attribute. A subscription without a
+filter gets every family's alerts (the operator); give a family's own address
+a filter policy so it gets only theirs:
+
+```sh
+AWS_PROFILE="<your-profile>" aws sns subscribe --topic-arn <AlertTopicArn> \
+  --protocol email --notification-endpoint <address> \
+  --attributes '{"FilterPolicy":"{\"familyId\":[\"<familyId>\"]}"}'
+```
+
 `aws sns list-subscriptions-by-topic` shows who gets them; unsubscribe from
 the link in any alert.
+
+## A camera on Today
+
+A family can give Today a live camera column, e.g. one kid and the front
+door: `update_settings` with
+`"today": [{"kind": "kid", "kidId": "<id>"}, {"kind": "camera", "title": "Front door"}]`.
+The camera itself is set up on each frame that should play it, on the same
+network as the camera (RTSP on; for Reolink, the sub-stream path is
+`Preview_01_sub`). Write `local/frame/camera-<name>.json` (git-ignored, mode
+600; better a view-only camera user than the admin login):
+
+```json
+{ "host": "<camera ip>", "port": 554, "username": "<user>", "password": "<password>", "path": "Preview_01_sub" }
+```
+
+```sh
+FRAME_ADB=<frame-ip>:5555 FRAME_CAMERA=<name> node packages/frame-android/scripts/frame.mjs camera
+FRAME_ADB=<frame-ip>:5555 node packages/frame-android/scripts/frame.mjs camera-remove   # take it off
+```
+
+The login goes into the RTSP URL as written (Android's client does not
+decode escapes), so it may not contain spaces, `@` or `/` (nor `:` in the
+username); the script refuses those. Logs show the camera as
+`rtsp://***@host…`. `adb logcat -s KidsDash` shows `Camera:` lines: `live`,
+or the error and the next retry.
 
 ## App updates (over the air)
 

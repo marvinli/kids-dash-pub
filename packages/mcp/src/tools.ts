@@ -5,6 +5,7 @@ import {
   ChoreInput,
   DeviceInput,
   DeviceSettings,
+  FamilyInput,
   IsoDate,
   KidId,
   NoteId,
@@ -62,7 +63,7 @@ export const TOOLS: Tool[] = [
     name: "update_settings",
     title: "Replace family settings",
     description:
-      "Replace the settings. Send the complete object (read it first with get_settings). Kids keep their photos; removing a kid deletes their photo. kid.calendarId and sharedCalendarIds are Google calendar ids the service account can read. sleep {start, end} (HH:MM local, may cross midnight) turns the frame's screen off; null keeps it on. slideshowFolderId is a Google Drive folder id (shared with the service account) whose photos and videos the frame plays after 30 idle minutes; null turns the slideshow off.",
+      'Replace the settings. Send the complete object (read it first with get_settings). Kids keep their photos; removing a kid deletes their photo. kid.calendarId and sharedCalendarIds are Google calendar ids the service account can read. sleep {start, end} (HH:MM local, may cross midnight) turns the frame\'s screen off; null keeps it on. slideshowFolderId is a Google Drive folder id (shared with the service account) whose photos and videos the frame plays after 30 idle minutes; null turns the slideshow off. today sets the Today screen\'s columns beside the weather, in order (1 to 3): {kind:"kid", kidId} or {kind:"camera", title} (a live camera the frame itself was set up to play); null gives every kid a column.',
     inputSchema: SettingsInput.shape,
     run: (c, input) => c.request("PUT", "/admin/settings", { body: input }),
   }),
@@ -213,6 +214,25 @@ export const TOOLS: Tool[] = [
       "One outage report from list_incidents with its log: the frame's system log lines about Wi-Fi and the network, captured just before a watchdog reboot (null otherwise).",
     inputSchema: { incidentId: z.string().regex(/^[0-9a-f]{16}$/) },
     run: (c, { incidentId }) => c.request("GET", `/admin/incidents/${enc(incidentId)}`),
+  }),
+
+  tool({
+    name: "list_families",
+    localOnly: true,
+    title: "List families",
+    description:
+      "Every family this deployment serves (id, name, createdAt). Each family has its own kids, calendars, chores, notes, photos and frames; this MCP manages the one in KIDS_DASH_FAMILY.",
+    inputSchema: {},
+    run: (c) => c.request("GET", "/admin/families"),
+  }),
+  tool({
+    name: "create_family",
+    localOnly: true,
+    title: "Create a family",
+    description:
+      "Add a new, empty family (id: lowercase letters, digits and dashes). Then set it up with an MCP whose KIDS_DASH_FAMILY is that id: update_settings, register_device for its frame. Its people sign in to the hosted MCP once their account is in the Cognito group family-<id>.",
+    inputSchema: FamilyInput.shape,
+    run: (c, input) => c.request("POST", "/admin/families", { body: input }),
   }),
 
   tool({

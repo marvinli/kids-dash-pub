@@ -17,7 +17,7 @@ const DEVICE = "0123456789abcdef";
 function setup(settings: Parameters<typeof fakeWorld>[0] = structuredClone(FAMILY)) {
   const w = fakeWorld(settings);
   w.devices.items.set(DEVICE, deviceRecord({ name: "Kitchen" }));
-  const add = (input: unknown) => w.services.events.addFromFrame(DEVICE, input);
+  const add = (input: unknown) => w.home.events.addFromFrame(DEVICE, input);
   return { w, add };
 }
 
@@ -92,7 +92,7 @@ describe("EventService.addFromFrame", () => {
 
   it("names an unknown device generically", async () => {
     const { w } = setup();
-    await w.services.events.addFromFrame("ffffffffffffffff", {
+    await w.home.events.addFromFrame("ffffffffffffffff", {
       owner: { kind: "everyone" },
       title: "x",
       date: "2026-11-17",
@@ -227,7 +227,7 @@ describe("EventService.editFromFrame", () => {
     const s = setup();
     s.w.calendarWriter.seed(calendarId, event);
     const save = (input: unknown, id = `g-${event.id}`) =>
-      s.w.services.events.editFromFrame(DEVICE, id, input);
+      s.w.home.events.editFromFrame(DEVICE, id, input);
     return { ...s, save };
   }
 
@@ -430,13 +430,13 @@ describe("EventService.deleteFromFrame", () => {
     const s = setup();
     for (const event of events) s.w.calendarWriter.seed(calendarId, event);
     const remove = (id: string, scope?: unknown) =>
-      s.w.services.events.deleteFromFrame(DEVICE, id, scope);
+      s.w.home.events.deleteFromFrame(DEVICE, id, scope);
     return { ...s, remove };
   }
 
   it("deletes the event from Google and from the refreshed snapshot", async () => {
     const { w, remove } = seeded();
-    await w.services.sync.syncCalendar();
+    await w.home.sync.syncCalendar();
     expect(w.snapshots.calendar?.events.map((e) => e.id)).toContain("g-abc");
 
     await remove("g-abc");
@@ -490,7 +490,7 @@ describe("EventService.deleteFromFrame", () => {
 
   it("needs settings", async () => {
     const w = fakeWorld(null);
-    await expect(w.services.events.deleteFromFrame(DEVICE, "g-abc", undefined)).rejects.toThrow(
+    await expect(w.home.events.deleteFromFrame(DEVICE, "g-abc", undefined)).rejects.toThrow(
       NotConfiguredError,
     );
   });

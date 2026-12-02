@@ -11,7 +11,8 @@
     "frame:install": "node scripts/frame.mjs install",
     "frame:provision": "node scripts/frame.mjs provision",
     "frame:screenshot": "node scripts/frame.mjs screenshot",
-    "coverage": "node build.mjs --test"
+    "coverage": "node build.mjs --test",
+    "frame:camera": "node scripts/frame.mjs camera"
   },
   "devDependencies": {
     "@kids-dash/frame-web": "workspace:*"

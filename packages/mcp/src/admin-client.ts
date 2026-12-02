@@ -1,5 +1,6 @@
 import { Sha256 } from "@aws-crypto/sha256-js";
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
+import { FamilyId } from "@kids-dash/core";
 import { HttpRequest } from "@smithy/protocol-http";
 import { SignatureV4 } from "@smithy/signature-v4";
 import { AdminApiError, type AdminTransport, type HttpMethod } from "./transport";
@@ -81,6 +82,18 @@ function safeJson(text: string): unknown {
 /** API Gateway URLs carry their region: https://<id>.execute-api.<region>.amazonaws.com */
 export function regionFromApiUrl(url: string): string | null {
   return /\.execute-api\.([a-z0-9-]+)\.amazonaws\.com/.exec(url)?.[1] ?? null;
+}
+
+/**
+ * The family a local MCP manages: KIDS_DASH_FAMILY. Required by the stdio
+ * server; the operator CLI uses it to expand short paths such as /admin/settings.
+ */
+export function familyFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {
+  const id = env.KIDS_DASH_FAMILY?.trim();
+  if (!id) return null;
+  if (!FamilyId.safeParse(id).success)
+    throw new Error(`KIDS_DASH_FAMILY "${id}" is not a family id`);
+  return id;
 }
 
 export function clientFromEnv(env: NodeJS.ProcessEnv = process.env): AdminClient {

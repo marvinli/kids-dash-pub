@@ -12,9 +12,19 @@ import {
   SettingsInput,
 } from "@kids-dash/core";
 import { InvalidRequestError, NotConfiguredError, NotFoundError } from "./errors";
-import type { ChoreStore, NoteStore, PhotoStore, SettingsStore, SnapshotStore } from "./ports";
+import { type FamilyClaims, familyResources } from "./family-scope";
+import type {
+  ChoreStore,
+  DeviceStore,
+  NoteStore,
+  PhotoStore,
+  SettingsStore,
+  SnapshotStore,
+} from "./ports";
 
 export interface FamilyServiceDeps {
+  claims: FamilyClaims;
+  devices: DeviceStore;
   settings: SettingsStore;
   chores: ChoreStore;
   notes: NoteStore;
@@ -30,16 +40,28 @@ export class FamilyService {
     return this.deps.settings.get();
   }
 
-  /** Replaces settings. Kids keep their photos; a removed kid's photo is deleted. */
+  /**
+   * Replaces settings. Kids keep their photos; a removed kid's photo is
+   * deleted. A calendar or folder another family uses is refused (409).
+   */
   async updateSettings(input: unknown): Promise<Settings> {
     const parsed = SettingsInput.parse(input);
+    const kidIds = new Set(parsed.kids.map((k) => k.id));
+    for (const column of parsed.today ?? []) {
+      if (column.kind === "kid" && !kidIds.has(column.kidId)) {
+        throw new InvalidRequestError(`today names ${column.kidId}, who is not one of the kids`);
+      }
+    }
     const previous = await this.deps.settings.get();
     const photos = new Map(previous?.kids.map((k) => [k.id, k.photo]) ?? []);
     const next: Settings = {
       ...parsed,
       kids: parsed.kids.map((kid) => ({ ...kid, photo: photos.get(kid.id) ?? null })),
     };
+    const resources = familyResources(next, await this.deps.devices.list());
+    await this.deps.claims.acquire(resources);
     await this.deps.settings.put(next);
+    await this.deps.claims.releaseExcept(resources);
 
     const kept = new Set(next.kids.map((k) => k.id));
     for (const kid of previous?.kids ?? []) {

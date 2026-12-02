@@ -18,30 +18,40 @@ export const DEVICE_ROUTES = [
   "POST /v1/incidents",
 ] as const;
 
+/** Where a family's admin routes live; the MCP's family transport adds it. */
+export const FAMILY_ROUTE_BASE = "/admin/families/{familyId}";
+
+/**
+ * Admin routes. Each family's own data is under FAMILY_ROUTE_BASE; the rest
+ * (the family registry, the app release, backdrop art and the signing key)
+ * are the same for every family and are for the operator only.
+ */
 export const ADMIN_ROUTES = [
-  "GET /admin/settings",
-  "PUT /admin/settings",
-  "GET /admin/chores",
-  "PUT /admin/chores/{kidId}/{choreId}",
-  "DELETE /admin/chores/{kidId}/{choreId}",
-  "GET /admin/notes",
-  "PUT /admin/notes/{date}/{noteId}",
-  "DELETE /admin/notes/{date}/{noteId}",
-  "GET /admin/events",
-  "PUT /admin/kids/{kidId}/photo",
-  "DELETE /admin/kids/{kidId}/photo",
-  "GET /admin/devices",
-  "POST /admin/devices",
-  "DELETE /admin/devices/{deviceId}",
-  "PUT /admin/devices/{deviceId}/settings",
-  "GET /admin/incidents",
-  "GET /admin/incidents/{incidentId}",
+  "GET /admin/families",
+  "POST /admin/families",
+  "GET /admin/families/{familyId}/settings",
+  "PUT /admin/families/{familyId}/settings",
+  "GET /admin/families/{familyId}/chores",
+  "PUT /admin/families/{familyId}/chores/{kidId}/{choreId}",
+  "DELETE /admin/families/{familyId}/chores/{kidId}/{choreId}",
+  "GET /admin/families/{familyId}/notes",
+  "PUT /admin/families/{familyId}/notes/{date}/{noteId}",
+  "DELETE /admin/families/{familyId}/notes/{date}/{noteId}",
+  "GET /admin/families/{familyId}/events",
+  "PUT /admin/families/{familyId}/kids/{kidId}/photo",
+  "DELETE /admin/families/{familyId}/kids/{kidId}/photo",
+  "GET /admin/families/{familyId}/devices",
+  "POST /admin/families/{familyId}/devices",
+  "DELETE /admin/families/{familyId}/devices/{deviceId}",
+  "PUT /admin/families/{familyId}/devices/{deviceId}/settings",
+  "GET /admin/families/{familyId}/incidents",
+  "GET /admin/families/{familyId}/incidents/{incidentId}",
+  "POST /admin/families/{familyId}/sync",
+  "GET /admin/families/{familyId}/bundle",
   "GET /admin/app",
   "PUT /admin/app",
   "POST /admin/app/upload",
   "POST /admin/art/upload",
-  "POST /admin/sync",
-  "GET /admin/bundle",
   "GET /admin/signing-key",
 ] as const;
 

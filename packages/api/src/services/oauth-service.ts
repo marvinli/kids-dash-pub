@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type CredentialRole, OAuthClientRegistration } from "@kids-dash/core";
+import { type CredentialRole, FamilyId, OAuthClientRegistration } from "@kids-dash/core";
 import { InvalidRequestError, NotConfiguredError } from "./errors";
 import type { AccessTokenVerifier, Clock, OAuthClientRegistry, SignInDirectory } from "./ports";
 
@@ -17,6 +17,12 @@ export interface OAuthConfig {
   /** The group (role) an account needs to use the MCP. */
   group: string;
 }
+
+/**
+ * An account's family is the group named `family-<familyId>`; the account
+ * reaches only that family's dashboard. Exactly one such group is required.
+ */
+export const FAMILY_GROUP_PREFIX = "family-";
 
 /** How long an account's role is trusted before it is looked up again. */
 export const ROLE_CACHE_MS = 5 * 60 * 1000;
@@ -42,13 +48,16 @@ export interface Joiner {
 
 /**
  * Redirect URIs a client may register: Claude's connector callback (claude.ai
- * and claude.com) and loopback callbacks for desktop and CLI clients. Anything
- * else is refused, so a registered client can only send sign-in codes back to
- * those places.
+ * and claude.com), the Gemini app's custom-app callback (Google's OAuth
+ * redirector, one path per user and server:
+ * `/r/user_bound_custom-mcp-<google user id>-<server host>`), and loopback
+ * callbacks for desktop and CLI clients. Anything else is refused, so a
+ * registered client can only send sign-in codes back to those places.
  */
 const ALLOWED_REDIRECTS = [
   /^https:\/\/claude\.ai\/api\/mcp\/auth_callback$/,
   /^https:\/\/claude\.com\/api\/mcp\/auth_callback$/,
+  /^https:\/\/oauth-redirect\.googleusercontent\.com\/r\/[\w.-]{1,200}$/,
   /^http:\/\/localhost(:\d{1,5})?(\/[\w\-./]*)?$/,
 ];
 
@@ -60,6 +69,8 @@ const CLIENT_PREFIX = "mcp-";
 export interface McpCaller {
   id: string;
   role: CredentialRole;
+  /** The one family this caller may manage. */
+  familyId: string;
 }
 
 /**
@@ -139,30 +150,40 @@ export class OAuthService {
 
   /**
    * The caller behind an MCP request's Authorization header: an OAuth access
-   * token from a sign-in by an account with the role. Null for anything else,
-   * agent and device tokens included: the MCP is for signed-in people only.
+   * token from a sign-in by an account with the role and one family group.
+   * Null for anything else, agent and device tokens included: the MCP is for
+   * signed-in people only.
    */
   async authenticate(header: string | undefined): Promise<McpCaller | null> {
     const token = header?.replace(/^Bearer\s+/i, "") ?? "";
     if (!JWT.test(token) || !this.deps.config) return null;
     const who = await this.deps.tokens.verify(token);
-    if (!who || !(await this.hasRole(who.subject))) return null;
-    return { id: `oauth:${who.subject}`, role: "agent" };
+    if (!who) return null;
+    const familyId = await this.familyOf(who.subject);
+    if (!familyId) return null;
+    return { id: `oauth:${who.subject}`, role: "agent", familyId };
   }
 
-  private readonly roles = new Map<string, { allowed: boolean; until: number }>();
+  private readonly roles = new Map<string, { familyId: string | null; until: number }>();
 
-  /** Whether the account is in the MCP's group, remembered for a few minutes. */
-  private async hasRole(sub: string): Promise<boolean> {
+  /**
+   * The family of an account in the MCP's group, or null (no role, or not
+   * exactly one family group); remembered for a few minutes.
+   */
+  private async familyOf(sub: string): Promise<string | null> {
     const config = this.deps.config;
-    if (!config) return false;
+    if (!config) return null;
     const now = this.deps.clock.now().getTime();
     const known = this.roles.get(sub);
-    if (known && known.until > now) return known.allowed;
-    const groups = await this.deps.directory.groupsOf(config.userPoolId, sub);
-    const allowed = groups?.includes(config.group) ?? false;
-    this.roles.set(sub, { allowed, until: now + ROLE_CACHE_MS });
-    return allowed;
+    if (known && known.until > now) return known.familyId;
+    const groups = (await this.deps.directory.groupsOf(config.userPoolId, sub)) ?? [];
+    const families = groups
+      .filter((g) => g.startsWith(FAMILY_GROUP_PREFIX))
+      .map((g) => g.slice(FAMILY_GROUP_PREFIX.length))
+      .filter((id) => FamilyId.safeParse(id).success);
+    const familyId = groups.includes(config.group) && families.length === 1 ? families[0] : null;
+    this.roles.set(sub, { familyId: familyId ?? null, until: now + ROLE_CACHE_MS });
+    return familyId ?? null;
   }
 
   /**

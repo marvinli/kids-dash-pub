@@ -1,4 +1,5 @@
 import { createMcpServer } from "@kids-dash/mcp/server";
+import { FamilyAdmin } from "@kids-dash/mcp/transport";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import { adminRoutes } from "./admin";
@@ -48,7 +49,12 @@ export function createMcpHandler(services: () => Services) {
       );
     }
 
-    const admin = new InProcessAdmin(router(adminRoutes(s), s.logger), deviceId);
+    // Tools name no family; the caller's (from their sign-in) is filled in,
+    // and InProcessAdmin refuses any other.
+    const admin = new FamilyAdmin(
+      new InProcessAdmin(router(adminRoutes(s), s.logger), deviceId, caller.familyId),
+      caller.familyId,
+    );
     const server = createMcpServer(admin, "remote");
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -57,7 +63,11 @@ export function createMcpHandler(services: () => Services) {
     await server.connect(transport);
     try {
       const response = await transport.handleRequest(toRequest(event));
-      s.logger.info("mcp request", { agent: deviceId, status: response.status });
+      s.logger.info("mcp request", {
+        agent: deviceId,
+        familyId: caller.familyId,
+        status: response.status,
+      });
       return {
         statusCode: response.status,
         headers: Object.fromEntries(response.headers),

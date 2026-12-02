@@ -3,11 +3,12 @@ import { describe, expect, it } from "vitest";
 import { jokesFor } from "../jokes";
 import { sampleBundle } from "../test-bundle";
 import { addChoreSheet, newChoreDraft, presetDays, toggleDay } from "./add-chore";
+import { cameraColumn, showCameraState } from "./camera";
 import { cheer, choresScreen } from "./chores";
 import type { ViewContext } from "./common";
 import { historySheet, placeSheet } from "./facts";
 import { jokeSheet } from "./joke";
-import { timeline, todayScreen } from "./today";
+import { timeline, todayColumns, todayScreen } from "./today";
 import { TRIVIA_CREDIT, triviaSheet } from "./trivia";
 import { rainLine, weatherCard } from "./weather";
 import { dateSpan, daySheet, titleLines, weekScreen } from "./week";
@@ -31,6 +32,45 @@ const texts = (root: ParentNode, selector: string) =>
 
 describe("today", () => {
   const bundle = sampleBundle();
+
+  it("lays out the columns the bundle lists: one kid and a camera", () => {
+    const custom = {
+      ...bundle,
+      columns: [
+        { kind: "kid", kidId: "theo" },
+        { kind: "camera", title: "Front door" },
+        { kind: "kid", kidId: "nobody" },
+      ],
+    } as DashboardBundle;
+    expect(todayColumns(custom)).toEqual([
+      { kind: "kid", kidId: "theo" },
+      { kind: "camera", title: "Front door" },
+    ]);
+    const root = dom(todayScreen(custom, ctx(custom)).__raw);
+    expect(texts(root, ".today-main > .kid-column h2")).toEqual(["Theo", "Front door"]);
+    expect(root.querySelector(".today-main")?.getAttribute("style")).toContain("repeat(2,");
+    expect(root.querySelector("[data-camera-message]")?.textContent).toBe(
+      "No camera on this frame",
+    );
+    // Before columns, every kid had one.
+    expect(todayColumns({ ...bundle, columns: [] }).map((c) => c.kind)).toEqual(["kid", "kid"]);
+  });
+
+  it("shows the camera's state, and LIVE while the video plays", () => {
+    const root = dom(cameraColumn("Yard", "connecting").__raw);
+    const message = () => root.querySelector("[data-camera-message]")?.textContent;
+    expect(message()).toBe("Connecting…");
+    expect(root.querySelector(".camera-live")).toBeNull();
+    showCameraState(root, "live");
+    expect(message()).toBe("");
+    expect(root.querySelector(".camera-live")?.textContent).toBe("LIVE");
+    showCameraState(root, "live");
+    expect(root.querySelectorAll(".camera-live")).toHaveLength(1);
+    showCameraState(root, "error");
+    expect(message()).toBe("Can't reach the camera. Trying again…");
+    expect(root.querySelector(".camera-live")).toBeNull();
+    expect(dom(cameraColumn("Yard", "live").__raw).querySelector(".camera-live")).not.toBeNull();
+  });
 
   it("greets the kids by time of day and shows each kid's day with specials first", () => {
     const root = dom(todayScreen(bundle, ctx(bundle)).__raw);
@@ -190,6 +230,7 @@ describe("rail and joke", () => {
       "Trivia",
       "History",
       "Places",
+      "Art",
       "Sleep",
     ]);
     expect(fresh.querySelector("[data-action='joke'] .rail-new")?.textContent).toBe("NEW");
@@ -203,10 +244,14 @@ describe("rail and joke", () => {
       "Trivia",
       "History",
       "Places",
+      "Art",
     ]);
-    // Without the day's trivia, history and place, only the joke is left.
+    // The joke and art browser are available without daily content.
     const none = { ...bundle, trivia: [], history: [], place: null };
-    expect(texts(dom(todayScreen(none, ctx(none)).__raw), ".rail .rail-label")).toEqual(["Joke"]);
+    expect(texts(dom(todayScreen(none, ctx(none)).__raw), ".rail .rail-label")).toEqual([
+      "Joke",
+      "Art",
+    ]);
     const started = dom(todayScreen(bundle, ctx(bundle, { triviaNew: true })).__raw);
     expect(started.querySelector("[data-action='trivia'] .rail-new")).not.toBeNull();
     expect(heard.querySelector("[data-action='joke'] .rail-new")).toBeNull();

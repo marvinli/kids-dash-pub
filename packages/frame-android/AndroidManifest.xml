@@ -16,6 +16,8 @@
          Android 8.1 requires to read the Wi-Fi name; the device owner grants it. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Switching Wi-Fi back on when a cut-short driver reload left it off. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- A "back to the dashboard" button over Wi-Fi settings (the frame has no
          Back or Home key); granted once by scripts/frame.mjs owner. -->

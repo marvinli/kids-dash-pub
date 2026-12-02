@@ -11,9 +11,11 @@ import { CognitoDirectory } from "../adapters/cognito-directory";
 import { CognitoTokenVerifier } from "../adapters/cognito-token-verifier";
 import {
   DynamoChoreStore,
+  DynamoClaimStore,
   DynamoCompletionStore,
   DynamoCounterStore,
   DynamoDeviceStore,
+  DynamoFamilyStore,
   DynamoFrameWatchStore,
   DynamoIncidentStore,
   DynamoNoteStore,
@@ -39,6 +41,8 @@ import { ChoreService } from "../services/chore-service";
 import { CompletionService } from "../services/completion-service";
 import { DeviceService } from "../services/device-service";
 import { EventService } from "../services/event-service";
+import { FamiliesService } from "../services/families-service";
+import { FamilyClaims, familyDevices, familyLogger, familyPhotos } from "../services/family-scope";
 import { FamilyService } from "../services/family-service";
 import { IncidentService } from "../services/incident-service";
 import { OAuthService } from "../services/oauth-service";
@@ -49,21 +53,31 @@ import { VideoConvertService } from "../services/video-convert";
 import { WatchService } from "../services/watch-service";
 import { jsonLogger } from "./logger";
 
-/** Everything a handler can use. Handlers take this, so tests pass fakes. */
-export interface Services {
+/** One family's use cases, over stores that reach only that family's data. */
+export interface FamilyServices {
   bundle: BundleService;
   family: FamilyService;
   photos: PhotoService;
   devices: DeviceService;
-  app: AppService;
   completions: CompletionService;
   chores: ChoreService;
   events: EventService;
   incidents: IncidentService;
-  oauth: OAuthService;
   sync: SyncService;
   videos: VideoConvertService;
   watch: WatchService;
+}
+
+/** Everything a handler can use. Handlers take this, so tests pass fakes. */
+export interface Services {
+  /** The family registry (operator only). */
+  families: FamiliesService;
+  /** A family's services; handlers pass the family the caller belongs to. */
+  forFamily(familyId: string): FamilyServices;
+  /** Checks frame tokens, whichever family they belong to. */
+  credentials: DeviceService;
+  app: AppService;
+  oauth: OAuthService;
   signer: Signer;
   logger: Logger;
 }
@@ -97,16 +111,11 @@ export function wire(env: NodeJS.ProcessEnv = process.env): Services {
   const clock = { now: () => new Date() };
   const logger = jsonLogger();
 
-  const settings = new DynamoSettingsStore(table);
-  const chores = new DynamoChoreStore(table);
-  const notes = new DynamoNoteStore(table);
-  const snapshots = new DynamoSnapshotStore(table);
-  const completions = new DynamoCompletionStore(table);
   const devices = new DynamoDeviceStore(table);
-  const counters = new DynamoCounterStore(table);
-  const incidents = new DynamoIncidentStore(table);
+  const claims = new DynamoClaimStore(table);
   const photoStore = new S3PhotoStore(new S3Client({}), config.PHOTOS_BUCKET);
   const signer = new KmsSigner(new KMSClient({}), config.SIGNING_KEY_ARN);
+  const sharedSnapshots = new DynamoSnapshotStore(table);
 
   const secrets = new SecretsManagerClient({});
   let cached: { value: string | null; at: number } | undefined;
@@ -119,37 +128,124 @@ export function wire(env: NodeJS.ProcessEnv = process.env): Services {
     return cached.value;
   };
   const google = new GoogleAuth(googleCredentials);
-
+  const calendarReader = new GoogleCalendarReader(google);
+  const calendarWriter = new GoogleCalendarWriter(google);
   const wikimedia = new WikimediaReader();
   const media = new GoogleDriveMediaReader(google);
-  const conversions = new DynamoVideoConversionStore(
-    table,
-    () => clock.now().toISOString().slice(0, 10) as IsoDate,
-  );
-  const sync = new SyncService({
-    clock,
-    settings,
-    snapshots,
-    devices,
-    calendar: new GoogleCalendarReader(google),
-    weather: new OpenMeteoReader(),
-    trivia: new TheTriviaApiReader(),
-    history: wikimedia,
-    places: wikimedia,
-    media,
-    photos: photoStore,
-    conversions,
-    videos: config.VIDEO_CONVERTER_FUNCTION
-      ? new LambdaVideoQueue(new LambdaClient({}), config.VIDEO_CONVERTER_FUNCTION)
-      : null,
-    logger,
-  });
+  const weather = new OpenMeteoReader();
+  const trivia = new TheTriviaApiReader();
+  const snsClient = config.ALERT_TOPIC_ARN ? new SNSClient({}) : null;
+  const lambdaClient = config.VIDEO_CONVERTER_FUNCTION ? new LambdaClient({}) : null;
 
-  const notifier = config.ALERT_TOPIC_ARN
-    ? new SnsNotifier(new SNSClient({}), config.ALERT_TOPIC_ARN)
-    : new LogNotifier(logger);
+  const built = new Map<string, FamilyServices>();
+  const forFamily = (familyId: string): FamilyServices => {
+    const existing = built.get(familyId);
+    if (existing) return existing;
+    const own = table.forFamily(familyId);
+    const log = familyLogger(logger, familyId);
+    const settings = new DynamoSettingsStore(own);
+    const chores = new DynamoChoreStore(own);
+    const notes = new DynamoNoteStore(own);
+    const snapshots = new DynamoSnapshotStore(own, table);
+    const completions = new DynamoCompletionStore(own);
+    const counters = new DynamoCounterStore(own);
+    const incidents = new DynamoIncidentStore(own);
+    const ownDevices = familyDevices(devices, familyId);
+    const photos = familyPhotos(photoStore, familyId);
+    const familyClaims = new FamilyClaims(claims, familyId);
+    const conversions = new DynamoVideoConversionStore(
+      own,
+      () => clock.now().toISOString().slice(0, 10) as IsoDate,
+    );
+    const sync = new SyncService({
+      clock,
+      settings,
+      snapshots,
+      devices: ownDevices,
+      calendar: calendarReader,
+      weather,
+      trivia,
+      history: wikimedia,
+      places: wikimedia,
+      media,
+      photos,
+      conversions,
+      videos:
+        lambdaClient && config.VIDEO_CONVERTER_FUNCTION
+          ? new LambdaVideoQueue(lambdaClient, config.VIDEO_CONVERTER_FUNCTION, familyId)
+          : null,
+      logger: log,
+    });
+    const notifier =
+      snsClient && config.ALERT_TOPIC_ARN
+        ? new SnsNotifier(snsClient, config.ALERT_TOPIC_ARN, familyId)
+        : new LogNotifier(log);
+    const services: FamilyServices = {
+      bundle: new BundleService({
+        clock,
+        settings,
+        chores,
+        notes,
+        snapshots,
+        completions,
+        devices: ownDevices,
+        signer,
+      }),
+      family: new FamilyService({
+        claims: familyClaims,
+        devices: ownDevices,
+        settings,
+        chores,
+        notes,
+        snapshots,
+        photos,
+      }),
+      photos: new PhotoService({ settings, photos, snapshots, devices: ownDevices }),
+      devices: new DeviceService({
+        clock,
+        devices: ownDevices,
+        family: { claims: familyClaims, settings },
+      }),
+      completions: new CompletionService({ clock, settings, chores, completions }),
+      chores: new ChoreService({ clock, settings, chores, counters, logger: log }),
+      events: new EventService({
+        clock,
+        settings,
+        devices: ownDevices,
+        calendarWriter,
+        counters,
+        sync,
+        logger: log,
+      }),
+      incidents: new IncidentService({
+        clock,
+        devices: ownDevices,
+        incidents,
+        counters,
+        logger: log,
+      }),
+      sync,
+      videos: new VideoConvertService({
+        clock,
+        converter: new FfmpegVideoConverter(media, config.FFMPEG_PATH),
+        photos,
+        conversions,
+        logger: log,
+      }),
+      watch: new WatchService({
+        clock,
+        settings,
+        devices: ownDevices,
+        incidents,
+        watch: new DynamoFrameWatchStore(own),
+        notifier,
+        logger: log,
+      }),
+    };
+    built.set(familyId, services);
+    return services;
+  };
 
-  const devicesService = new DeviceService({ clock, devices });
   const oauthConfig =
     config.USER_POOL_ID && config.USER_POOL_LOGIN_URL && config.MCP_SCOPE
       ? {
@@ -177,56 +273,11 @@ export function wire(env: NodeJS.ProcessEnv = process.env): Services {
   });
 
   return {
-    bundle: new BundleService({
-      clock,
-      settings,
-      chores,
-      notes,
-      snapshots,
-      completions,
-      devices,
-      signer,
-    }),
-    family: new FamilyService({
-      settings,
-      chores,
-      notes,
-      snapshots,
-      photos: photoStore,
-    }),
-    photos: new PhotoService({ settings, photos: photoStore, snapshots, devices }),
-    devices: devicesService,
-    app: new AppService({ clock, snapshots, photos: photoStore }),
-    completions: new CompletionService({ clock, settings, chores, completions }),
-    chores: new ChoreService({ clock, settings, chores, counters, logger }),
-    events: new EventService({
-      clock,
-      settings,
-      devices,
-      calendarWriter: new GoogleCalendarWriter(google),
-      counters,
-      sync,
-      logger,
-    }),
-    incidents: new IncidentService({ clock, devices, incidents, counters, logger }),
+    families: new FamiliesService({ clock, families: new DynamoFamilyStore(table), logger }),
+    forFamily,
+    credentials: new DeviceService({ clock, devices }),
+    app: new AppService({ clock, snapshots: sharedSnapshots, photos: photoStore }),
     oauth,
-    sync,
-    videos: new VideoConvertService({
-      clock,
-      converter: new FfmpegVideoConverter(media, config.FFMPEG_PATH),
-      photos: photoStore,
-      conversions,
-      logger,
-    }),
-    watch: new WatchService({
-      clock,
-      settings,
-      devices,
-      incidents,
-      watch: new DynamoFrameWatchStore(table),
-      notifier,
-      logger,
-    }),
     signer,
     logger,
   };

@@ -55,15 +55,15 @@ describe("slide sync", () => {
     w.media.items.push(video("v1"));
 
     // The first run stores the photo and starts converting the video.
-    expect(await w.services.sync.run()).toMatchObject({ slides: "ok", slideCount: 1 });
+    expect(await w.home.sync.run()).toMatchObject({ slides: "ok", slideCount: 1 });
     expect(w.videos.started.map((i) => i.sourceId)).toEqual(["v1"]);
     expect(w.conversions.records.get("v1#v1")).toMatchObject({ state: "pending", attempts: 1 });
     expect(w.media.downloads).toEqual(["p1"]);
 
     // The converter finishes; the next run takes the converted copy.
     w.converter.outputs.set("v1", MP4);
-    await w.services.videos.convert(video("v1"));
-    const result = await w.services.sync.run();
+    await w.home.videos.convert(video("v1"));
+    const result = await w.home.sync.run();
     expect(result).toMatchObject({ slides: "ok", slideCount: 2 });
     expect(w.videos.started).toHaveLength(1);
     const [p, v] = w.snapshots.slides.get(FOLDER)?.slides ?? [];
@@ -72,7 +72,7 @@ describe("slide sync", () => {
     expect(v).toMatchObject({ key: `slides/${sha(MP4)}.mp4`, kind: "video", converted: true });
     expect(w.photos.objects.get(v?.key ?? "")?.contentType).toBe("video/mp4");
 
-    const bundle = await w.services.bundle.build();
+    const bundle = await w.home.bundle.build();
     expect(bundle.slides).toEqual([
       { sha256: p?.sha256, kind: "photo" },
       { sha256: sha(MP4), kind: "video" },
@@ -84,14 +84,14 @@ describe("slide sync", () => {
     addPhoto(photo("keep"));
     addPhoto(photo("change"));
     addPhoto(photo("drop"));
-    await w.services.sync.run();
+    await w.home.sync.run();
     const before = new Map(w.snapshots.slides.get(FOLDER)?.slides.map((s) => [s.sourceId, s.key]));
 
     w.media.items = [];
     w.media.downloads = [];
     addPhoto(photo("keep"));
     addPhoto(photo("change", "v2"));
-    await w.services.sync.run();
+    await w.home.sync.run();
 
     expect(w.media.downloads).toEqual(["change"]);
     expect(w.snapshots.slides.get(FOLDER)?.slides.map((s) => s.sourceId)).toEqual([
@@ -114,7 +114,7 @@ describe("slide sync", () => {
     w.media.files.set("liar", { bytes: new Uint8Array([1, 2, 3]), contentType: "image/jpeg" });
     w.media.items.push(photo("broken"));
 
-    expect(await w.services.sync.run()).toMatchObject({ slides: "ok", slideCount: 0 });
+    expect(await w.home.sync.run()).toMatchObject({ slides: "ok", slideCount: 0 });
     expect(w.videos.started).toEqual([]);
     expect(w.media.downloads).toEqual(["liar", "broken"]);
     expect(w.logger.lines.filter((l) => l.level === "warn")).toHaveLength(2);
@@ -124,27 +124,27 @@ describe("slide sync", () => {
   it("downloads a bounded batch per run and keeps old versions until it gets to them", async () => {
     const { w, addPhoto } = world();
     for (let i = 0; i < MAX_NEW_PER_RUN + 3; i++) addPhoto(photo(`p${i}`));
-    expect(await w.services.sync.run()).toMatchObject({ slideCount: MAX_NEW_PER_RUN });
-    expect(await w.services.sync.run()).toMatchObject({ slideCount: MAX_NEW_PER_RUN + 3 });
+    expect(await w.home.sync.run()).toMatchObject({ slideCount: MAX_NEW_PER_RUN });
+    expect(await w.home.sync.run()).toMatchObject({ slideCount: MAX_NEW_PER_RUN + 3 });
 
     // A few conversions start per run; the old version of a changed video stays meanwhile.
     const v2 = world();
     v2.w.media.items.push(video("v"));
     v2.w.converter.outputs.set("v", MP4);
-    await v2.w.services.sync.run();
-    await v2.w.services.videos.convert(video("v"));
-    await v2.w.services.sync.run();
+    await v2.w.home.sync.run();
+    await v2.w.home.videos.convert(video("v"));
+    await v2.w.home.sync.run();
     const ids = Array.from({ length: MAX_CONVERSIONS_PER_RUN + 1 }, (_, i) => `n${i}`);
     v2.w.media.items = [...ids.map((id) => video(id)), video("v", { version: "v2" })];
     v2.w.videos.started = [];
-    await v2.w.services.sync.run();
+    await v2.w.home.sync.run();
     expect(v2.w.videos.started.map((i) => i.sourceId)).toEqual(
       ids.slice(0, MAX_CONVERSIONS_PER_RUN),
     );
     expect(v2.w.snapshots.slides.get(FOLDER)?.slides.map((s) => [s.sourceId, s.version])).toEqual([
       ["v", "v1"],
     ]);
-    await v2.w.services.sync.run();
+    await v2.w.home.sync.run();
     expect(v2.w.videos.started.map((i) => i.sourceId)).toEqual(
       [...ids, "v"].slice(0, 2 * MAX_CONVERSIONS_PER_RUN),
     );
@@ -153,31 +153,31 @@ describe("slide sync", () => {
   it("retries a stalled or failed conversion, then gives up", async () => {
     const { w } = world();
     w.media.items.push(video("v"));
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.videos.started).toHaveLength(1);
 
     // Still running: left alone. Stalled: started again.
     w.clock.current = new Date(w.clock.current.getTime() + CONVERSION_STALE_MS - 1);
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.videos.started).toHaveLength(1);
     w.clock.current = new Date(w.clock.current.getTime() + 2);
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.videos.started).toHaveLength(2);
     expect(w.conversions.records.get("v#v1")?.attempts).toBe(2);
 
     // Failed (the fake converter has no output for it): retried after a while.
-    await w.services.videos.convert(video("v"));
+    await w.home.videos.convert(video("v"));
     expect(w.conversions.records.get("v#v1")).toMatchObject({ state: "failed", attempts: 2 });
     expect(w.conversions.records.get("v#v1")?.error).toMatch(/cannot convert v/);
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.videos.started).toHaveLength(2);
     w.clock.current = new Date(w.clock.current.getTime() + CONVERSION_RETRY_MS);
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.videos.started).toHaveLength(MAX_CONVERSION_ATTEMPTS);
 
-    await w.services.videos.convert(video("v"));
+    await w.home.videos.convert(video("v"));
     w.clock.current = new Date(w.clock.current.getTime() + CONVERSION_RETRY_MS);
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.videos.started).toHaveLength(MAX_CONVERSION_ATTEMPTS);
     expect(w.snapshots.slides.get(FOLDER)?.slides).toEqual([]);
   });
@@ -197,13 +197,13 @@ describe("slide sync", () => {
     await w.photos.put(original.key, JPEG, original.contentType);
     w.media.items.push(video("v"));
 
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.videos.started).toHaveLength(1);
     expect(w.snapshots.slides.get(FOLDER)?.slides).toEqual([original]);
 
     w.converter.outputs.set("v", MP4);
-    await w.services.videos.convert(video("v"));
-    await w.services.sync.run();
+    await w.home.videos.convert(video("v"));
+    await w.home.sync.run();
     expect(w.snapshots.slides.get(FOLDER)?.slides.map((s) => s.key)).toEqual([
       `slides/${sha(MP4)}.mp4`,
     ]);
@@ -214,7 +214,7 @@ describe("slide sync", () => {
     const { w } = world();
     w.media.items.push(video("v"));
     w.videos.error = new Error("throttled");
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.logger.lines.find((l) => l.level === "warn")?.message).toBe(
       "video conversion not started",
     );
@@ -230,25 +230,25 @@ describe("slide sync", () => {
   it("caps the slideshow at MAX_SLIDES", async () => {
     const { w, addPhoto } = world();
     for (let i = 0; i < MAX_SLIDES + 10; i++) addPhoto(photo(`p${i}`));
-    for (let run = 0; run < 6; run++) await w.services.sync.run();
+    for (let run = 0; run < 6; run++) await w.home.sync.run();
     expect(w.snapshots.slides.get(FOLDER)?.slides).toHaveLength(MAX_SLIDES);
   });
 
   it("keeps slides when listing fails, and clears them when the folder is unset", async () => {
     const { w, addPhoto } = world();
     addPhoto(photo("p1"));
-    await w.services.sync.run();
+    await w.home.sync.run();
 
     w.media.listError = new Error("503");
-    expect(await w.services.sync.run()).toMatchObject({ slides: "failed", slideCount: 1 });
+    expect(await w.home.sync.run()).toMatchObject({ slides: "failed", slideCount: 1 });
     w.media.listError = new GoogleNotConfiguredError();
-    expect(await w.services.sync.run()).toMatchObject({ slides: "not-configured", slideCount: 1 });
+    expect(await w.home.sync.run()).toMatchObject({ slides: "not-configured", slideCount: 1 });
     expect(w.snapshots.slides.get(FOLDER)?.slides).toHaveLength(1);
 
     const settings = await w.settings.get();
     if (!settings) throw new Error("no settings");
     await w.settings.put({ ...settings, slideshowFolderId: null });
-    expect(await w.services.sync.run()).toMatchObject({ slides: "skipped", slideCount: 0 });
+    expect(await w.home.sync.run()).toMatchObject({ slides: "skipped", slideCount: 0 });
     expect(w.snapshots.slides.has(FOLDER)).toBe(false);
     expect(w.snapshots.slidesIndex).toEqual([]);
     expect(w.photos.objects.size).toBe(0);
@@ -257,12 +257,12 @@ describe("slide sync", () => {
   it("serves slides by hash only while they are in the slideshow", async () => {
     const { w, addPhoto } = world();
     addPhoto(photo("p1"));
-    await w.services.sync.run();
+    await w.home.sync.run();
     const slide = w.snapshots.slides.get(FOLDER)?.slides[0];
-    expect(await w.services.photos.slideUrl(slide?.sha256 ?? "")).toBe(
-      `https://photos.example/${slide?.key}?ttl=300`,
+    expect(await w.home.photos.slideUrl(slide?.sha256 ?? "")).toBe(
+      `https://photos.example/families/oak/${slide?.key}?ttl=300`,
     );
-    await expect(w.services.photos.slideUrl("0".repeat(64))).rejects.toThrow(/No such slide/);
+    await expect(w.home.photos.slideUrl("0".repeat(64))).rejects.toThrow(/No such slide/);
   });
 });
 
@@ -313,14 +313,14 @@ describe("slide sync across folders", () => {
       }),
     );
 
-    expect(await w.services.sync.run()).toMatchObject({ slides: "ok", slideCount: 4 });
+    expect(await w.home.sync.run()).toMatchObject({ slides: "ok", slideCount: 4 });
     expect(w.media.listed).toEqual([FOLDER, OTHER]);
     expect(w.media.downloads).toEqual(["shared", "fam", "own"]);
     expect(w.snapshots.slidesIndex).toEqual([FOLDER, OTHER]);
     expect(w.photos.objects.size).toBe(3);
 
-    const kitchen = await w.services.bundle.build("aaaaaaaaaaaaaaaa");
-    const bedroom = await w.services.bundle.build(BEDROOM);
+    const kitchen = await w.home.bundle.build("aaaaaaaaaaaaaaaa");
+    const bedroom = await w.home.bundle.build(BEDROOM);
     const shas = (b: typeof kitchen) => b.slides.map((s) => s.sha256);
     expect(shas(kitchen)).toHaveLength(2);
     expect(shas(bedroom)).toHaveLength(2);
@@ -328,15 +328,13 @@ describe("slide sync across folders", () => {
 
     // Each frame may fetch only what its own slideshow holds.
     const own = shas(bedroom)[0] ?? "";
-    expect(await w.services.photos.slideUrl(own, BEDROOM)).toMatch(/^https:/);
-    await expect(w.services.photos.slideUrl(own, "aaaaaaaaaaaaaaaa")).rejects.toThrow(
-      /No such slide/,
-    );
+    expect(await w.home.photos.slideUrl(own, BEDROOM)).toMatch(/^https:/);
+    await expect(w.home.photos.slideUrl(own, "aaaaaaaaaaaaaaaa")).rejects.toThrow(/No such slide/);
   });
 
   it("keeps a file while any folder uses it and drops a folder that falls out of use", async () => {
     const { w } = twoFrames();
-    await w.services.sync.run();
+    await w.home.sync.run();
     const keyOf = (folder: string, id: string) =>
       w.snapshots.slides.get(folder)?.slides.find((s) => s.sourceId === id)?.key ?? "";
     const shared = keyOf(FOLDER, "shared");
@@ -344,13 +342,13 @@ describe("slide sync across folders", () => {
 
     // Removed from the family folder, still in the bedroom's: kept.
     w.media.folders.set(FOLDER, [photo("fam")]);
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.photos.objects.has(shared)).toBe(true);
 
     // The bedroom frame goes back to the family folder.
-    await w.services.devices.updateSettings(BEDROOM, { slideshowFolderId: null });
+    await w.home.devices.updateSettings(BEDROOM, { slideshowFolderId: null });
     w.media.downloads = [];
-    expect(await w.services.sync.run()).toMatchObject({ slideCount: 1 });
+    expect(await w.home.sync.run()).toMatchObject({ slideCount: 1 });
     expect(w.media.downloads).toEqual([]);
     expect(w.snapshots.slides.has(OTHER)).toBe(false);
     expect(w.snapshots.slidesIndex).toEqual([FOLDER]);
@@ -366,18 +364,18 @@ describe("slide sync across folders", () => {
       Array.from({ length: MAX_NEW_PER_RUN - 1 }, (_, i) => file(photo(`f${i}`))),
     );
     w.media.folders.set(OTHER, [file(photo("o1")), file(photo("o2"))]);
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.media.downloads).toHaveLength(MAX_NEW_PER_RUN);
     expect(w.snapshots.slides.get(OTHER)?.slides.map((s) => s.sourceId)).toEqual(["o1"]);
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.snapshots.slides.get(OTHER)?.slides.map((s) => s.sourceId)).toEqual(["o1", "o2"]);
   });
 
   it("keeps a failing folder's slides and reports the worst outcome", async () => {
     const { w } = twoFrames();
-    await w.services.sync.run();
+    await w.home.sync.run();
     w.media.failing.add(OTHER);
-    expect(await w.services.sync.run()).toMatchObject({ slides: "failed", slideCount: 4 });
+    expect(await w.home.sync.run()).toMatchObject({ slides: "failed", slideCount: 4 });
     expect(w.snapshots.slides.get(OTHER)?.slides).toHaveLength(2);
     expect(w.photos.objects.size).toBe(3);
   });
@@ -388,7 +386,7 @@ describe("slide sync migration from the single legacy snapshot", () => {
     const { w, addPhoto } = world();
     addPhoto(photo("keep"));
     addPhoto(photo("gone"));
-    await w.services.sync.run();
+    await w.home.sync.run();
     // Rewind to the pre-migration state: one legacy item, no index.
     const legacy = w.snapshots.slides.get(FOLDER) ?? null;
     w.snapshots.legacySlides = legacy;
@@ -397,12 +395,12 @@ describe("slide sync migration from the single legacy snapshot", () => {
     const [keep, gone] = legacy?.slides ?? [];
 
     // Before the first sync the frames still get the legacy slides.
-    expect((await w.services.bundle.build()).slides).toHaveLength(2);
-    expect(await w.services.photos.slideUrl(keep?.sha256 ?? "")).toMatch(/^https:/);
+    expect((await w.home.bundle.build()).slides).toHaveLength(2);
+    expect(await w.home.photos.slideUrl(keep?.sha256 ?? "")).toMatch(/^https:/);
 
     w.media.items = w.media.items.filter((i) => i.sourceId === "keep");
     w.media.downloads = [];
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.media.downloads).toEqual([]);
     expect(w.snapshots.slides.get(FOLDER)?.slides).toEqual([keep]);
     expect(w.snapshots.legacySlides).toBeNull();
@@ -428,7 +426,7 @@ describe("slide sync migration from the single legacy snapshot", () => {
     w.snapshots.legacySlides = legacy;
     await w.photos.put("slides/a.jpg", JPEG, "image/jpeg");
     w.media.listError = new Error("503");
-    expect(await w.services.sync.run()).toMatchObject({ slides: "failed", slideCount: 1 });
+    expect(await w.home.sync.run()).toMatchObject({ slides: "failed", slideCount: 1 });
     expect(w.snapshots.legacySlides).toEqual(legacy);
     expect(w.photos.objects.has("slides/a.jpg")).toBe(true);
 
@@ -437,7 +435,7 @@ describe("slide sync migration from the single legacy snapshot", () => {
     if (!settings) throw new Error("no settings");
     await w.settings.put({ ...settings, slideshowFolderId: null });
     w.media.listError = null;
-    expect(await w.services.sync.run()).toMatchObject({ slides: "skipped", slideCount: 0 });
+    expect(await w.home.sync.run()).toMatchObject({ slides: "skipped", slideCount: 0 });
     expect(w.snapshots.legacySlides).toBeNull();
     expect(w.photos.objects.size).toBe(0);
   });

@@ -23,3 +23,31 @@ export class AdminApiError extends Error {
     this.name = "AdminApiError";
   }
 }
+
+/** Admin paths that belong to no single family: the registry, the app release, art, the signing key. */
+const SHARED_PATH = /^\/admin\/(families|app|art|signing-key)(\/|$)/;
+
+/**
+ * The admin API as one family sees it: a family path such as `/admin/settings`
+ * becomes `/admin/families/<id>/settings`, so tools are written once and the
+ * server decides whose dashboard they manage. Shared paths pass unchanged.
+ */
+export class FamilyAdmin implements AdminTransport {
+  constructor(
+    private readonly inner: AdminTransport,
+    readonly familyId: string,
+  ) {}
+
+  request<T = unknown>(
+    method: HttpMethod,
+    path: string,
+    options?: { query?: Record<string, string | undefined>; body?: unknown },
+  ): Promise<T> {
+    return this.inner.request<T>(method, familyPath(path, this.familyId), options);
+  }
+}
+
+export function familyPath(path: string, familyId: string): string {
+  if (!path.startsWith("/admin/") || SHARED_PATH.test(path)) return path;
+  return `/admin/families/${encodeURIComponent(familyId)}/${path.slice("/admin/".length)}`;
+}

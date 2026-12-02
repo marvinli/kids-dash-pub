@@ -16,7 +16,7 @@ const event = (id: string, input: SampleEventInput) => sampleEvent(id, input);
 describe("BundleService.build", () => {
   it("requires settings", async () => {
     const w = fakeWorld(null);
-    await expect(w.services.bundle.build()).rejects.toBeInstanceOf(NotConfiguredError);
+    await expect(w.home.bundle.build()).rejects.toBeInstanceOf(NotConfiguredError);
   });
 
   it("combines synced events, today's weather, notes and completions", async () => {
@@ -71,7 +71,7 @@ describe("BundleService.build", () => {
       text: "Library book",
     });
 
-    const bundle = await w.services.bundle.build();
+    const bundle = await w.home.bundle.build();
     const maya = bundle.kids[0];
     expect(maya?.specials.map((s) => s.title)).toEqual(["Field trip"]);
     expect(maya?.activities.map((s) => s.title)).toEqual(["Ballet"]);
@@ -93,9 +93,9 @@ describe("BundleService.build", () => {
       { id: "q", category: "Science", question: "Baby seal?", answers: ["Pup", "Kit"], correct: 0 },
     ];
     w.snapshots.trivia = { date: "2026-11-16", questions, seen: ["q"], syncedAt: "x" };
-    expect((await w.services.bundle.build()).trivia).toEqual(questions);
+    expect((await w.home.bundle.build()).trivia).toEqual(questions);
     w.snapshots.trivia = { date: "2026-11-15", questions, seen: ["q"], syncedAt: "x" };
-    expect((await w.services.bundle.build()).trivia).toEqual([]);
+    expect((await w.home.bundle.build()).trivia).toEqual([]);
   });
 
   it("carries today's history and place, and none from another day", async () => {
@@ -116,11 +116,11 @@ describe("BundleService.build", () => {
       placesSeen: ["Q16551"],
       syncedAt: "x",
     };
-    const bundle = await w.services.bundle.build();
+    const bundle = await w.home.bundle.build();
     expect(bundle.history).toEqual(history);
     expect(bundle.place).toEqual(place);
     w.snapshots.today = { date: "2026-11-15", history, place, placesSeen: [], syncedAt: "x" };
-    const stale = await w.services.bundle.build();
+    const stale = await w.home.bundle.build();
     expect([stale.history, stale.place]).toEqual([[], null]);
   });
 
@@ -139,7 +139,7 @@ describe("BundleService.build", () => {
       },
       syncedAt: "x",
     };
-    expect((await w.services.bundle.build()).weather).toBeNull();
+    expect((await w.home.bundle.build()).weather).toBeNull();
   });
 });
 
@@ -180,17 +180,17 @@ describe("BundleService.build per frame", () => {
       }),
     );
 
-    const kitchen = await w.services.bundle.build("1111111111111111");
+    const kitchen = await w.home.bundle.build("1111111111111111");
     expect(kitchen.device).toEqual({ id: "1111111111111111", name: "Kitchen", greetingName: null });
     expect(kitchen.slides.map((s) => s.sha256)).toEqual(["a".repeat(64)]);
     expect(kitchen.app).toEqual({ versionCode: 4, versionName: "1.4", sha256: "e".repeat(64) });
 
-    const bedroom = await w.services.bundle.build("2222222222222222");
+    const bedroom = await w.home.bundle.build("2222222222222222");
     expect(bedroom.slides.map((s) => s.sha256)).toEqual(["b".repeat(64)]);
     expect(bedroom.device?.greetingName).toBe("Nana");
     expect(contentEtag(bedroom)).not.toBe(contentEtag(kitchen));
 
-    const preview = await w.services.bundle.build();
+    const preview = await w.home.bundle.build();
     expect(preview.device).toBeNull();
     expect(preview.slides.map((s) => s.sha256)).toEqual(["a".repeat(64)]);
   });
@@ -204,23 +204,23 @@ describe("BundleService.build per frame", () => {
         settings: { slideshowFolderId: "other", greetingName: null },
       }),
     );
-    expect((await w.services.bundle.build()).slides).toHaveLength(1);
-    expect((await w.services.bundle.build("2222222222222222")).slides).toEqual([]);
-    expect((await w.services.bundle.build()).app).toBeNull();
+    expect((await w.home.bundle.build()).slides).toHaveLength(1);
+    expect((await w.home.bundle.build("2222222222222222")).slides).toEqual([]);
+    expect((await w.home.bundle.build()).app).toBeNull();
   });
 
   it("rejects unknown and revoked frames", async () => {
     const w = fakeWorld();
     await w.devices.put(deviceRecord({ revokedAt: "t" }));
-    await expect(w.services.bundle.build("0123456789abcdef")).rejects.toBeInstanceOf(NotFoundError);
-    await expect(w.services.bundle.build("ffffffffffffffff")).rejects.toBeInstanceOf(NotFoundError);
+    await expect(w.home.bundle.build("0123456789abcdef")).rejects.toBeInstanceOf(NotFoundError);
+    await expect(w.home.bundle.build("ffffffffffffffff")).rejects.toBeInstanceOf(NotFoundError);
   });
 });
 
 describe("BundleService.signed", () => {
   it("signs the exact payload bytes so the frame can verify them", async () => {
     const w = fakeWorld();
-    const result = await w.services.bundle.signed(undefined);
+    const result = await w.home.bundle.signed(undefined);
     if (result.status !== "ok") throw new Error("expected a bundle");
     const envelope = BundleEnvelope.parse(result.envelope);
     const bytes = Buffer.from(envelope.payload, "base64url");
@@ -234,9 +234,9 @@ describe("BundleService.signed", () => {
 
   it("answers not-modified for the same content, even as time passes", async () => {
     const w = fakeWorld();
-    const first = await w.services.bundle.signed(undefined);
+    const first = await w.home.bundle.signed(undefined);
     w.clock.current = new Date("2026-11-16T12:50:00Z");
-    expect(await w.services.bundle.signed(undefined, first.etag)).toEqual({
+    expect(await w.home.bundle.signed(undefined, first.etag)).toEqual({
       status: "not-modified",
       etag: first.etag,
     });
@@ -244,14 +244,14 @@ describe("BundleService.signed", () => {
 
   it("changes the ETag when content changes", async () => {
     const w = fakeWorld();
-    const before = await w.services.bundle.build();
+    const before = await w.home.bundle.build();
     await w.notes.put({
       id: "n",
       date: "2026-11-16",
       owner: { kind: "everyone" },
       text: "Picture day",
     });
-    const after = await w.services.bundle.build();
+    const after = await w.home.bundle.build();
     expect(contentEtag(after)).not.toBe(contentEtag(before));
     expect(contentEtag({ ...before, generatedAt: "2030-01-01T00:00:00.000Z" })).toBe(
       contentEtag(before),

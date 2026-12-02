@@ -17,7 +17,9 @@ test("calendar provisioning uses the configured timezone and preserves settings"
   const originalExec = childProcess.execFileSync;
   const originalFetch = globalThis.fetch;
   const originalArgv = process.argv;
+  process.env.KIDS_DASH_FAMILY = "rivera";
   t.after(() => {
+    delete process.env.KIDS_DASH_FAMILY;
     childProcess.execFileSync = originalExec;
     syncBuiltinESMExports();
     globalThis.fetch = originalFetch;
@@ -58,6 +60,10 @@ test("calendar provisioning uses the configured timezone and preserves settings"
   await import("./setup-calendars.mjs");
   assert.equal(created.length, 2);
   assert.ok(created.every((calendar) => calendar.timeZone === "Asia/Tokyo"));
+  assert.deepEqual(
+    created.map((calendar) => calendar.summary),
+    ["Kids · Alex · rivera", "Kids · Everyone · rivera"],
+  );
   assert.deepEqual(written, {
     ...settings,
     kids: [{ id: "alex", name: "Alex", color: "green", calendarId: "calendar-1" }],

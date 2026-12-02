@@ -26,6 +26,13 @@ export interface NativeBridge {
   sleepNow?(): void;
   /** Save a chore added on the Chores screen; answered by choreAdded/choreAddFailed. */
   addChore?(requestId: string, json: string): void;
+  /**
+   * Where the camera window is on screen, as JSON `{x, y, width, height}` in
+   * page pixels (1920×1080), or "" when none shows (another screen, a sheet
+   * open, no camera column). The shell plays the frame's camera there.
+   * Absent in shells without cameras.
+   */
+  setCameraRect?(json: string): void;
 }
 
 /** Status the shell reports about its connection to the API. */
@@ -57,6 +64,8 @@ export interface FrameApi {
   choreAdded(requestId: string, choreJson: string): void;
   /** `reason` as for eventFailed. */
   choreAddFailed(requestId: string, reason: string): void;
+  /** The camera's state: "none", "connecting", "live" or "error" (see render/camera.ts). */
+  setCamera(state: string): void;
 }
 
 declare global {

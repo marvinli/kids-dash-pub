@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { IsoDate, LocalTime, WEEKDAYS } from "../dates";
-import { ChorePeriod, KidColor, Owner, Sha256Hex, SleepWindow, Slug } from "../family";
+import { ChorePeriod, KidColor, Owner, Sha256Hex, SleepWindow, Slug, TodayColumn } from "../family";
 import { ChoreSticker, EventSticker } from "../stickers";
 import { Weather } from "../weather";
 
@@ -137,6 +137,13 @@ export const AppRelease = z.object({
 });
 export type AppRelease = z.infer<typeof AppRelease>;
 
+/**
+ * Today's columns beside the weather, in order (see settings `today`). Empty
+ * from servers before columns: then every kid has one.
+ */
+export const BundleColumn = TodayColumn;
+export type BundleColumn = z.infer<typeof BundleColumn>;
+
 /** Which frame this bundle was made for. */
 export const BundleDevice = z.object({
   id: z.string(),
@@ -154,6 +161,7 @@ export const DashboardBundle = z.object({
   location: z.string().nullable(),
   weather: Weather.nullable(),
   kids: z.array(BundleKid),
+  columns: z.array(BundleColumn).default([]),
   /** Notes for everyone, shown once rather than in each column. */
   familyNotes: z.array(z.object({ id: z.string(), text: z.string() })),
   /** This week, Monday to Sunday (today is the one with isToday). */

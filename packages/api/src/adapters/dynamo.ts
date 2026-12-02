@@ -1,4 +1,4 @@
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { ConditionalCheckFailedException, DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
   DeleteCommand,
   DynamoDBDocumentClient,
@@ -12,6 +12,7 @@ import {
   Chore,
   CredentialRole,
   DeviceSettings,
+  FamilyInfo,
   FrameIncident,
   HistoryEvent,
   type IsoDate,
@@ -30,10 +31,12 @@ import type {
   AppReleaseRecord,
   CalendarSnapshot,
   ChoreStore,
+  ClaimStore,
   CompletionStore,
   CounterStore,
   DeviceRecord,
   DeviceStore,
+  FamilyStore,
   FrameWatchStore,
   IncidentStore,
   NoteStore,
@@ -49,21 +52,30 @@ import type {
 } from "../services/ports";
 
 /**
- * One table, `pk`/`sk` strings, the entity in `data`, optional `expiresAt` TTL:
+ * One table, `pk`/`sk` strings, the entity in `data`, optional `expiresAt` TTL.
  *
- *   SETTINGS       SETTINGS
- *   CHORE          <kidId>#<choreId>
- *   NOTE           <date>#<noteId>          expires 30 days after its date
- *   EVENT          <eventId>                expires 30 days after it ends
- *   SNAPSHOT       CALENDAR | WEATHER | APP
- *   SNAPSHOT       SLIDES#<folderId>        one per slideshow folder in use
- *   SNAPSHOT       SLIDES_INDEX             { folderIds } the last sync mirrored
- *   SNAPSHOT       SLIDES                   legacy, pre-per-folder (family folder)
- *   DONE#<date>    <kidId>#<choreId>        expires 21 days after the date
- *   DEVICE         <deviceId>
- *   COUNTER        <key>                    { n }, expires when its window ends
- *   INCIDENT       <receivedAt>#<id>        a frame's outage report, expires after 90 days
- *   VIDEO          <sourceId>#<version>     a slideshow video's conversion, expires after 30 days
+ * A family's own data sits under `FAM#<familyId>#` (Table.forFamily adds it),
+ * so the stores a family's services get cannot reach another family's rows:
+ *
+ *   FAM#<f>#SETTINGS     SETTINGS
+ *   FAM#<f>#CHORE        <kidId>#<choreId>
+ *   FAM#<f>#NOTE         <date>#<noteId>          expires 30 days after its date
+ *   FAM#<f>#SNAPSHOT     CALENDAR | WEATHER | TRIVIA | TODAY
+ *   FAM#<f>#SNAPSHOT     SLIDES#<folderId>        one per slideshow folder in use
+ *   FAM#<f>#SNAPSHOT     SLIDES_INDEX             { folderIds } the last sync mirrored
+ *   FAM#<f>#SNAPSHOT     SLIDES                   legacy, pre-per-folder (family folder)
+ *   FAM#<f>#DONE#<date>  <kidId>#<choreId>        expires 21 days after the date
+ *   FAM#<f>#COUNTER      <key>                    { n }, expires when its window ends
+ *   FAM#<f>#INCIDENT     <receivedAt>#<id>        a frame's outage report, expires after 90 days
+ *   FAM#<f>#VIDEO        <sourceId>#<version>     a slideshow video's conversion, expires after 30 days
+ *   FAM#<f>#WATCH        OFFLINE
+ *
+ * Shared by every family:
+ *
+ *   FAMILY         <familyId>               { id, name, createdAt }
+ *   DEVICE         <deviceId>               carries its familyId (tokens are looked up by id)
+ *   CLAIM          <calendar|folder>:<id>   { familyId } that uses a Google resource
+ *   SNAPSHOT       APP | PLACES#<kind>      the app release; place lists (same for everyone)
  *
  * A family's data is tiny, so every list is a single-partition query. Items are
  * re-validated on read so a hand-edited row cannot reach the frame malformed.
@@ -79,7 +91,20 @@ export class Table {
   constructor(
     readonly client: DynamoDBDocumentClient,
     readonly name: string,
+    /** Put before every partition key: a family's `FAM#<id>#`, or nothing. */
+    readonly prefix = "",
   ) {}
+
+  /** The same table as one family sees it. */
+  forFamily(familyId: string): Table {
+    if (this.prefix) throw new Error("already scoped to a family");
+    return new Table(this.client, this.name, familyPartition(familyId));
+  }
+
+  /** The partition key as stored. */
+  pk(pk: string): string {
+    return `${this.prefix}${pk}`;
+  }
 
   static fromEnv(name: string): Table {
     return new Table(
@@ -91,7 +116,9 @@ export class Table {
   }
 
   async get(pk: string, sk: string): Promise<unknown | null> {
-    const out = await this.client.send(new GetCommand({ TableName: this.name, Key: { pk, sk } }));
+    const out = await this.client.send(
+      new GetCommand({ TableName: this.name, Key: { pk: this.pk(pk), sk } }),
+    );
     return out.Item?.data ?? null;
   }
 
@@ -99,7 +126,12 @@ export class Table {
     await this.client.send(
       new PutCommand({
         TableName: this.name,
-        Item: { pk, sk, data, ...(expiresOn ? { expiresAt: epochSeconds(expiresOn) } : {}) },
+        Item: {
+          pk: this.pk(pk),
+          sk,
+          data,
+          ...(expiresOn ? { expiresAt: epochSeconds(expiresOn) } : {}),
+        },
       }),
     );
   }
@@ -107,7 +139,11 @@ export class Table {
   /** Deletes and reports whether the item existed. */
   async delete(pk: string, sk: string): Promise<boolean> {
     const out = await this.client.send(
-      new DeleteCommand({ TableName: this.name, Key: { pk, sk }, ReturnValues: "ALL_OLD" }),
+      new DeleteCommand({
+        TableName: this.name,
+        Key: { pk: this.pk(pk), sk },
+        ReturnValues: "ALL_OLD",
+      }),
     );
     return out.Attributes !== undefined;
   }
@@ -124,7 +160,7 @@ export class Table {
           TableName: this.name,
           KeyConditionExpression: range ? "pk = :pk AND sk BETWEEN :from AND :to" : "pk = :pk",
           ExpressionAttributeValues: {
-            ":pk": pk,
+            ":pk": this.pk(pk),
             ...(range ? { ":from": range.from, ":to": range.to } : {}),
           },
           ExclusiveStartKey: start,
@@ -135,6 +171,10 @@ export class Table {
     } while (start);
     return items;
   }
+}
+
+export function familyPartition(familyId: string): string {
+  return `FAM#${familyId}#`;
 }
 
 function epochSeconds(date: IsoDate): number {
@@ -272,8 +312,15 @@ const AppReleaseSchema = z.object({
   publishedAt: z.string(),
 });
 
+/**
+ * A family's snapshots in `table` (scoped to it); the app release and the
+ * place lists, the same for every family, in `shared`.
+ */
 export class DynamoSnapshotStore implements SnapshotStore {
-  constructor(private readonly table: Table) {}
+  constructor(
+    private readonly table: Table,
+    private readonly shared: Table = table,
+  ) {}
 
   async getCalendar(): Promise<CalendarSnapshot | null> {
     const data = await this.table.get("SNAPSHOT", "CALENDAR");
@@ -312,12 +359,12 @@ export class DynamoSnapshotStore implements SnapshotStore {
   }
 
   async getPlaces(kind: PlaceKind): Promise<PlacesSnapshot | null> {
-    const data = await this.table.get("SNAPSHOT", `PLACES#${kind}`);
+    const data = await this.shared.get("SNAPSHOT", `PLACES#${kind}`);
     return data === null ? null : PlacesSnapshotSchema.parse(data);
   }
 
   async putPlaces(kind: PlaceKind, snapshot: PlacesSnapshot): Promise<void> {
-    await this.table.put("SNAPSHOT", `PLACES#${kind}`, snapshot);
+    await this.shared.put("SNAPSHOT", `PLACES#${kind}`, snapshot);
   }
 
   async getSlides(folderId: string): Promise<SlidesSnapshot | null> {
@@ -352,12 +399,12 @@ export class DynamoSnapshotStore implements SnapshotStore {
   }
 
   async getApp(): Promise<AppReleaseRecord | null> {
-    const data = await this.table.get("SNAPSHOT", "APP");
+    const data = await this.shared.get("SNAPSHOT", "APP");
     return data === null ? null : AppReleaseSchema.parse(data);
   }
 
   async putApp(release: AppReleaseRecord): Promise<void> {
-    await this.table.put("SNAPSHOT", "APP", release);
+    await this.shared.put("SNAPSHOT", "APP", release);
   }
 }
 
@@ -379,6 +426,8 @@ export class DynamoCompletionStore implements CompletionStore {
 
 const DeviceSchema = z.object({
   id: z.string(),
+  // Empty until the multi-family migration gives it one; such a record authenticates nowhere.
+  familyId: z.string().default(""),
   name: z.string(),
   // Credentials created before roles existed were all frames.
   role: CredentialRole.default("device"),
@@ -392,8 +441,11 @@ const DeviceSchema = z.object({
   appVersionAt: z.string().nullable().default(null),
 });
 
+/** Every family's credentials (services see their own through `familyDevices`). */
 export class DynamoDeviceStore implements DeviceStore {
-  constructor(private readonly table: Table) {}
+  constructor(private readonly table: Table) {
+    if (table.prefix) throw new Error("devices are shared: pass the unscoped table");
+  }
 
   async get(id: string): Promise<DeviceRecord | null> {
     const data = await this.table.get("DEVICE", id);
@@ -416,7 +468,7 @@ export class DynamoCounterStore implements CounterStore {
     const out = await this.table.client.send(
       new UpdateCommand({
         TableName: this.table.name,
-        Key: { pk: "COUNTER", sk: key },
+        Key: { pk: this.table.pk("COUNTER"), sk: key },
         UpdateExpression: "ADD n :one SET expiresAt = if_not_exists(expiresAt, :exp)",
         ExpressionAttributeValues: {
           ":one": 1,
@@ -483,5 +535,81 @@ export class DynamoVideoConversionStore implements VideoConversionStore {
       VideoConversionSchema.parse(conversion),
       addDays(this.today(), KEEP_CONVERSIONS_DAYS),
     );
+  }
+}
+
+export class DynamoFamilyStore implements FamilyStore {
+  constructor(private readonly table: Table) {}
+
+  async get(id: string): Promise<FamilyInfo | null> {
+    const data = await this.table.get("FAMILY", id);
+    return data === null ? null : FamilyInfo.parse(data);
+  }
+
+  async list(): Promise<FamilyInfo[]> {
+    return (await this.table.query("FAMILY")).map((item) => FamilyInfo.parse(item.data));
+  }
+
+  async create(family: FamilyInfo): Promise<boolean> {
+    try {
+      await this.table.client.send(
+        new PutCommand({
+          TableName: this.table.name,
+          Item: { pk: this.table.pk("FAMILY"), sk: family.id, data: FamilyInfo.parse(family) },
+          ConditionExpression: "attribute_not_exists(pk)",
+        }),
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof ConditionalCheckFailedException) return false;
+      throw error;
+    }
+  }
+}
+
+const ClaimSchema = z.object({ familyId: z.string() });
+
+export class DynamoClaimStore implements ClaimStore {
+  constructor(private readonly table: Table) {}
+
+  async claim(resource: string, familyId: string): Promise<boolean> {
+    try {
+      await this.table.client.send(
+        new PutCommand({
+          TableName: this.table.name,
+          Item: { pk: this.table.pk("CLAIM"), sk: resource, data: { familyId } },
+          ConditionExpression: "attribute_not_exists(pk) OR #d.familyId = :family",
+          ExpressionAttributeNames: { "#d": "data" },
+          ExpressionAttributeValues: { ":family": familyId },
+        }),
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof ConditionalCheckFailedException) return false;
+      throw error;
+    }
+  }
+
+  async release(resource: string, familyId: string): Promise<void> {
+    try {
+      await this.table.client.send(
+        new DeleteCommand({
+          TableName: this.table.name,
+          Key: { pk: this.table.pk("CLAIM"), sk: resource },
+          ConditionExpression: "#d.familyId = :family",
+          ExpressionAttributeNames: { "#d": "data" },
+          ExpressionAttributeValues: { ":family": familyId },
+        }),
+      );
+    } catch (error) {
+      // Not held (any more), or held by another family: nothing of ours to free.
+      if (!(error instanceof ConditionalCheckFailedException)) throw error;
+    }
+  }
+
+  async listFor(familyId: string): Promise<string[]> {
+    return (await this.table.query("CLAIM"))
+      .filter((item) => ClaimSchema.safeParse(item.data).data?.familyId === familyId)
+      .map((item) => String(item.sk));
   }
 }

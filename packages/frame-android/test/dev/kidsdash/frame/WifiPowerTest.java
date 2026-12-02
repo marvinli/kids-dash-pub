@@ -35,6 +35,12 @@ public final class WifiPowerTest {
         check("debugfs left open as Android had it",
                 script.indexOf("chmod 755 /sys/kernel/debug") < clock);
 
+        check("driver swap runs in the background, waited on for a bounded time",
+                script.contains(") & p=$!") && script.contains("[ $i -lt " + WifiPower.DRIVER_SWAP_MAX_S + " ]")
+                        && script.indexOf("kill -0 $p") < script.indexOf("svc wifi enable"));
+        check("a hung rmmod still ends with Wi-Fi switched on", hungRmmodStillEnables());
+        check("a healthy swap reloads with power saving off", healthySwapReloads());
+
         check("checks the real debugfs", WifiPower.DEBUGFS.equals("/sys/kernel/debug"));
         try {
             java.io.File dir = java.nio.file.Files.createTempDirectory("debugfs").toFile();
@@ -49,6 +55,55 @@ public final class WifiPowerTest {
         }
 
         System.out.println("WifiPowerTest: " + passed + " passed");
+    }
+
+    /**
+     * Runs the real script under sh with stand-ins for svc, rmmod and insmod
+     * that record their calls. rmmod hangs, as it did on a wedged chip.
+     */
+    private static boolean hungRmmodStillEnables() {
+        String calls = runScript("sleep 600");
+        return calls.contains("svc wifi disable") && calls.contains("rmmod")
+                && calls.endsWith("svc wifi enable\n") && !calls.contains("insmod");
+    }
+
+    private static boolean healthySwapReloads() {
+        String calls = runScript("exit 0");
+        return calls.contains("insmod " + WifiPower.MODULE + " ps_on=0") && calls.endsWith("svc wifi enable\n");
+    }
+
+    /** The recorded calls, or "" if the script took more than 15 s. */
+    private static String runScript(String rmmodBody) {
+        try {
+            java.nio.file.Path bin = java.nio.file.Files.createTempDirectory("wifi-bin");
+            java.nio.file.Path log = bin.resolve("calls.log");
+            stub(bin, "svc", "echo \"svc $*\" >> " + log);
+            stub(bin, "rmmod", "echo rmmod >> " + log + "; " + rmmodBody);
+            stub(bin, "insmod", "echo \"insmod $*\" >> " + log);
+            stub(bin, "mount", "exit 0");
+            stub(bin, "chmod", "exit 0");
+            // `sleep 3` and `sleep 1` in the script are real: about 6 s.
+            ProcessBuilder pb = new ProcessBuilder("sh", "-c", WifiPower.reloadScript(2));
+            pb.environment().put("PATH", bin + ":" + System.getenv("PATH"));
+            pb.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD);
+            Process p = pb.start();
+            boolean done = p.waitFor(15, java.util.concurrent.TimeUnit.SECONDS);
+            if (!done) p.destroyForcibly();
+            String calls = java.nio.file.Files.exists(log) ? java.nio.file.Files.readString(log) : "";
+            // The hung stand-in rmmod is left running; end it.
+            new ProcessBuilder("pkill", "-f", bin.toString()).start().waitFor();
+            return done ? calls : "";
+        } catch (java.io.IOException e) {
+            throw new AssertionError(e);
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void stub(java.nio.file.Path bin, String name, String body) throws java.io.IOException {
+        java.nio.file.Path f = bin.resolve(name);
+        java.nio.file.Files.writeString(f, "#!/bin/sh\n" + body + "\n");
+        if (!f.toFile().setExecutable(true)) throw new java.io.IOException("chmod " + f);
     }
 
     private static void check(String what, boolean ok) {

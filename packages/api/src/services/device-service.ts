@@ -6,7 +6,8 @@ import {
   type DeviceSummary,
 } from "@kids-dash/core";
 import { NotFoundError } from "./errors";
-import type { Clock, DeviceRecord, DeviceStore } from "./ports";
+import { type FamilyClaims, familyResources } from "./family-scope";
+import type { Clock, DeviceRecord, DeviceStore, SettingsStore } from "./ports";
 
 /** Writing lastSeenAt on every request would be one write per poll; this is plenty. */
 export const LAST_SEEN_RESOLUTION_MS = 10 * 60 * 1000;
@@ -16,6 +17,11 @@ const TOKEN_PATTERN = /^([0-9a-f]{16})\.([A-Za-z0-9_-]{43})$/;
 export interface DeviceServiceDeps {
   clock: Clock;
   devices: DeviceStore;
+  /**
+   * The family whose frames these are, with its settings and claims. Absent
+   * only for the instance that checks tokens across families (authenticate).
+   */
+  family?: { claims: FamilyClaims; settings: SettingsStore };
 }
 
 /**
@@ -27,10 +33,12 @@ export class DeviceService {
 
   async register(input: unknown): Promise<{ device: DeviceSummary; token: string }> {
     const { name, role } = DeviceInput.parse(input);
+    const familyId = this.family().claims.familyId;
     const id = randomBytes(8).toString("hex");
     const secret = randomBytes(32).toString("base64url");
     const record: DeviceRecord = {
       id,
+      familyId,
       name,
       role,
       secretHash: hashSecret(secret),
@@ -64,7 +72,13 @@ export class DeviceService {
     const record = await this.deps.devices.get(id);
     if (!record || record.revokedAt) throw new NotFoundError(`No device ${id}`);
     const updated = { ...record, settings };
+    // Another frame's folder override is a resource too: claim it before saving.
+    const { claims, settings: familySettings } = this.family();
+    const others = (await this.deps.devices.list()).filter((d) => d.id !== id);
+    const resources = familyResources(await familySettings.get(), [...others, updated]);
+    await claims.acquire(resources);
     await this.deps.devices.put(updated);
+    await claims.releaseExcept(resources);
     return summary(updated);
   }
 
@@ -82,12 +96,13 @@ export class DeviceService {
   /** Who a valid, unrevoked token belongs to; null otherwise. */
   async authenticate(
     token: string | undefined,
-  ): Promise<{ id: string; role: CredentialRole } | null> {
+  ): Promise<{ id: string; role: CredentialRole; familyId: string } | null> {
     const match = TOKEN_PATTERN.exec(token?.replace(/^Bearer\s+/i, "") ?? "");
     if (!match) return null;
     const [, id = "", secret = ""] = match;
     const record = await this.deps.devices.get(id);
-    if (!record || record.revokedAt) return null;
+    // A credential belongs to a family; one without (not yet migrated) works nowhere.
+    if (!record || record.revokedAt || !record.familyId) return null;
 
     const expected = Buffer.from(record.secretHash, "hex");
     const actual = Buffer.from(hashSecret(secret), "hex");
@@ -98,7 +113,12 @@ export class DeviceService {
     if (now.getTime() - lastSeen >= LAST_SEEN_RESOLUTION_MS) {
       await this.deps.devices.put({ ...record, lastSeenAt: now.toISOString() });
     }
-    return { id, role: record.role };
+    return { id, role: record.role, familyId: record.familyId };
+  }
+
+  private family(): NonNullable<DeviceServiceDeps["family"]> {
+    if (!this.deps.family) throw new Error("DeviceService needs a family for this");
+    return this.deps.family;
   }
 }
 
@@ -106,6 +126,6 @@ function hashSecret(secret: string): string {
   return createHash("sha256").update(secret).digest("hex");
 }
 
-function summary({ secretHash: _secret, ...rest }: DeviceRecord): DeviceSummary {
+function summary({ secretHash: _secret, familyId: _family, ...rest }: DeviceRecord): DeviceSummary {
   return rest;
 }

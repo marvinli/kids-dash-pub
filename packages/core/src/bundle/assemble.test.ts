@@ -63,6 +63,21 @@ describe("assembleBundle", () => {
     });
   });
 
+  it("carries Today's columns: every kid by default, or as configured", () => {
+    expect(assembleBundle(inputs()).columns).toEqual([maya, theo]);
+    const custom = assembleBundle(
+      inputs({
+        settings: { ...settings, today: [theo, { kind: "camera", title: "Front door" }] },
+      }),
+    );
+    expect(custom.columns).toEqual([theo, { kind: "camera", title: "Front door" }]);
+    // Both kids are still in the bundle for the week and chores.
+    expect(custom.kids.map((k) => k.id)).toEqual(["maya", "theo"]);
+    // A bundle from before columns parses with none.
+    const { columns: _columns, ...old } = custom;
+    expect(DashboardBundle.parse(old).columns).toEqual([]);
+  });
+
   it("carries notes and tap-for-details text to today and the week", () => {
     const bundle = assembleBundle(
       inputs({

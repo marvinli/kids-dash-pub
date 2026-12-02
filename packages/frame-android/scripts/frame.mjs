@@ -2,6 +2,8 @@
 //
 //   node scripts/frame.mjs install     install the APK, make it Home, launch it
 //   node scripts/frame.mjs provision   hand the frame its device token
+//   node scripts/frame.mjs camera      hand the frame its camera (FRAME_CAMERA=<name>)
+//   node scripts/frame.mjs camera-remove   take the camera off the frame
 //   node scripts/frame.mjs screenshot  save what the frame shows to build/screen.png
 //   node scripts/frame.mjs owner       make the app device owner (once; enables self-updates)
 //   node scripts/frame.mjs publish     upload build/kids-dash-frame.apk as the release every
@@ -10,7 +12,9 @@
 // FRAME_ADB must select the device for adb commands (see docs/device/frameo.md).
 // FRAME_DEVICE names the token file for provision:
 // local/frame/<FRAME_DEVICE>.json (default "device"). Uses the existing adb
-// server; never restarts it. publish needs AWS_PROFILE and KIDS_DASH_API_URL,
+// server; never restarts it. FRAME_CAMERA names the camera file for camera:
+// local/frame/camera-<FRAME_CAMERA>.json, {host, port, username, password, path}
+// (never committed; the login only ever goes to the frame). publish needs AWS_PROFILE and KIDS_DASH_API_URL,
 // like the admin CLI (packages/mcp).
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -18,6 +22,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cameraConfig } from "./camera-config.mjs";
 import { toolPaths } from "./config.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -49,26 +54,32 @@ const commands = {
     const name = process.env.FRAME_DEVICE ?? "device";
     if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`Bad FRAME_DEVICE: ${name}`);
     const { token } = JSON.parse(readFileSync(join(root, `local/frame/${name}.json`), "utf8"));
-    const dir = `/data/data/${PACKAGE}/files`;
-    const uid = adb(["shell", `su -c 'stat -c %u /data/data/${PACKAGE}'`]).trim();
-    if (!/^\d+$/.test(uid)) throw new Error(`App not installed or no root: ${uid}`);
-
-    const local = join(mkdtempSync(join(tmpdir(), "kids-dash-")), "token");
-    const remote = `/data/local/tmp/kd-${randomBytes(8).toString("hex")}`;
-    try {
-      writeFileSync(local, token, { mode: 0o600 });
-      adb(["push", local, remote]);
-      adb([
-        "shell",
-        `su -c 'mkdir -p ${dir} && mv ${remote} ${dir}/provision-token && chown ${uid}:${uid} ${dir} ${dir}/provision-token && chmod 600 ${dir}/provision-token && restorecon -R ${dir}'`,
-      ]);
-    } finally {
-      rmSync(dirname(local), { recursive: true, force: true });
-      adb(["shell", `su -c 'rm -f ${remote}'`]);
-    }
-    adb(["shell", "am", "force-stop", PACKAGE]);
-    adb(["shell", "am", "start", "-W", "-n", ACTIVITY]);
+    pushPrivate("provision-token", token);
+    restart();
     console.log("provisioned and restarted");
+  },
+
+  /**
+   * The frame's camera, the same way as the token: the app reads
+   * files/provision-camera on start, keeps it in private prefs and deletes
+   * the file. Only fields the app uses are sent.
+   */
+  camera() {
+    const name = process.env.FRAME_CAMERA;
+    if (!name || !/^[a-z0-9-]+$/.test(name)) throw new Error("Set FRAME_CAMERA=<name>");
+    const camera = cameraConfig(
+      readFileSync(join(root, `local/frame/camera-${name}.json`), "utf8"),
+    );
+    pushPrivate("provision-camera", JSON.stringify(camera));
+    restart();
+    console.log(`camera ${name} (${camera.host}) provisioned and restarted`);
+  },
+
+  /** An empty provision-camera removes the camera (and its login) from the frame. */
+  "camera-remove"() {
+    pushPrivate("provision-camera", "");
+    restart();
+    console.log("camera removed and restarted");
   },
 
   /**
@@ -134,12 +145,45 @@ const commands = {
   },
 
   screenshot() {
-    const png = execFileSync("adb", ["-s", target, "exec-out", "screencap", "-p"]);
+    // A 1920×1080 PNG runs past execFileSync's default 1 MB of output.
+    const png = execFileSync("adb", ["-s", target, "exec-out", "screencap", "-p"], {
+      maxBuffer: 64 * 1024 * 1024,
+    });
     const file = join(here, "../build/screen.png");
     writeFileSync(file, png);
     console.log(file);
   },
 };
+
+/**
+ * Gets `content` into the app's private files dir as `name` without it
+ * appearing in a command line: a 0600 temp file is pushed under a random
+ * name, moved into place as root, and chowned to the app. `adb exec-in`
+ * would avoid the temp file but does not work on this Android 8.1 adbd.
+ */
+function pushPrivate(name, content) {
+  const dir = `/data/data/${PACKAGE}/files`;
+  const uid = adb(["shell", `su -c 'stat -c %u /data/data/${PACKAGE}'`]).trim();
+  if (!/^\d+$/.test(uid)) throw new Error(`App not installed or no root: ${uid}`);
+  const local = join(mkdtempSync(join(tmpdir(), "kids-dash-")), name);
+  const remote = `/data/local/tmp/kd-${randomBytes(8).toString("hex")}`;
+  try {
+    writeFileSync(local, content, { mode: 0o600 });
+    adb(["push", local, remote]);
+    adb([
+      "shell",
+      `su -c 'mkdir -p ${dir} && mv ${remote} ${dir}/${name} && chown ${uid}:${uid} ${dir} ${dir}/${name} && chmod 600 ${dir}/${name} && restorecon -R ${dir}'`,
+    ]);
+  } finally {
+    rmSync(dirname(local), { recursive: true, force: true });
+    adb(["shell", `su -c 'rm -f ${remote}'`]);
+  }
+}
+
+function restart() {
+  adb(["shell", "am", "force-stop", PACKAGE]);
+  adb(["shell", "am", "start", "-W", "-n", ACTIVITY]);
+}
 
 /**
  * The backdrop paintings the APK downloads instead of carrying (its
@@ -183,7 +227,9 @@ async function uploadArt(apk, call) {
 
 const command = commands[process.argv[2]];
 if (!command) {
-  console.error("usage: node scripts/frame.mjs install | provision | screenshot | owner | publish");
+  console.error(
+    "usage: node scripts/frame.mjs install | provision | camera | camera-remove | screenshot | owner | publish",
+  );
   process.exit(2);
 }
 if (process.argv[2] !== "publish" && !target?.trim()) {

@@ -61,6 +61,7 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
     private static final String START_URL = "https://" + ORIGIN_HOST + "/index.html";
     private static final String PREFS = "device";
     private static final String TOKEN_KEY = "token";
+    private static final String CAMERA_KEY = "camera";
 
     /** How long the screen stays on after someone wakes it during sleep hours. */
     static final long WAKE_GRACE_MS = 2 * 60_000;
@@ -88,6 +89,8 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
     /** Blacked out by the power button: stays dark until a touch, whatever the schedule says. */
     private boolean sleepingOnRequest;
     private FrameController controller;
+    /** The live camera a Today column can show; its login stays on this frame. */
+    private CameraFeed camera;
 
     // Slideshow state (main thread).
     private Slideshow slideshow;
@@ -176,10 +179,13 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
         });
         FrameLayout root = new FrameLayout(this);
         slideshow = new Slideshow(this, FrameController.slideDir(getFilesDir()));
+        camera = new CameraFeed(this, handler, cameraState -> call("setCamera", JSONObject.quote(cameraState)));
         root.addView(web);
+        root.addView(camera.view());
         root.addView(slideshow.view());
         root.addView(sleepCover);
         setContentView(root);
+        camera.setUrl(loadCamera());
         web.loadUrl(START_URL);
         registerReceiver(screenOn, new IntentFilter(Intent.ACTION_SCREEN_ON));
         // An earlier run (an update installed mid-sleep) may have left the
@@ -189,6 +195,7 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
         controller.start();
         handler.postDelayed(idleCheck, 60_000);
         handler.postDelayed(watchdog, WATCHDOG_CHECK_MS);
+        wifiBackOn("at start");
         wifiPowerSaveOff();
         watchForNetwork();
     }
@@ -278,6 +285,47 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
         return BundleVerifier.isValidToken(token) ? token : null;
     }
 
+    /**
+     * The camera config arrives like the token: files/provision-camera
+     * (scripts/frame.mjs camera), JSON {host, port, username, password, path},
+     * moved into private prefs; an empty file removes the camera. Returns the
+     * RTSP URL, or null for no camera.
+     */
+    private String loadCamera() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        File provision = new File(getFilesDir(), "provision-camera");
+        if (provision.exists()) {
+            try {
+                String json = new String(Files.readAllBytes(provision.toPath()), StandardCharsets.UTF_8).trim();
+                if (json.isEmpty()) {
+                    prefs.edit().remove(CAMERA_KEY).commit();
+                    Log.i(TAG, "Camera removed");
+                } else if (cameraUrl(json) != null) {
+                    prefs.edit().putString(CAMERA_KEY, json).commit();
+                    Log.i(TAG, "Camera provisioned");
+                } else {
+                    Log.e(TAG, "Ignoring an unusable provision-camera");
+                }
+            } catch (IOException e) {
+                Log.e(TAG, "Could not read provision-camera: " + e.getMessage());
+            }
+            //noinspection ResultOfMethodCallIgnored
+            provision.delete();
+        }
+        String json = prefs.getString(CAMERA_KEY, null);
+        return json == null ? null : cameraUrl(json);
+    }
+
+    private static String cameraUrl(String json) {
+        try {
+            JSONObject c = new JSONObject(json);
+            return CameraPolicy.rtspUrl(c.optString("host", null), c.optInt("port", 554),
+                    c.optString("username", null), c.optString("password", null), c.optString("path", ""));
+        } catch (org.json.JSONException e) {
+            return null;
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -304,6 +352,7 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
         handler.removeCallbacks(watchdog);
         handler.removeCallbacks(backlightOff);
         slideshow.hide();
+        camera.release();
         unregisterReceiver(screenOn);
         stopWatchingWifi();
         handler.removeCallbacks(wakeCheck);
@@ -395,6 +444,7 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
     public void setSlides(List<SlideshowPolicy.Slide> slides) {
         slideshow.setSlides(slides);
         if (!slideshow.isShowing() && web != null && !dimmed) web.setVisibility(View.VISIBLE);
+        blockCamera();
     }
 
     // ---- Slideshow ----
@@ -415,6 +465,12 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
         }
         // The page under full-screen photos need not be composited.
         if (web != null && !dimmed) web.setVisibility(slideshow.isShowing() ? View.INVISIBLE : View.VISIBLE);
+        blockCamera();
+    }
+
+    /** The camera's video is drawn over everything, so it goes while asleep or under the photos. */
+    private void blockCamera() {
+        if (camera != null) camera.setBlocked(dimmed || slideshow.isShowing());
     }
 
     // ---- Sleep ----
@@ -500,6 +556,7 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
         sleepCover.setVisibility(dim ? View.VISIBLE : View.GONE);
         // The page under a black cover need not be composited at all.
         if (web != null) web.setVisibility(dim ? View.INVISIBLE : View.VISIBLE);
+        blockCamera();
         // No window brightness override here: on this frame it kills the Wi-Fi (see Backlight).
     }
 
@@ -532,6 +589,14 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
         @JavascriptInterface
         public void ready() {
             controller.onPageReady();
+            handler.post(() -> camera.announce());
+        }
+
+        /** Where the page's camera window is ("" when none shows); see CameraFeed. */
+        @JavascriptInterface
+        public void setCameraRect(String json) {
+            int[] rect = CameraPolicy.parseRect(json);
+            handler.post(() -> camera.setRect(rect));
         }
 
         @JavascriptInterface
@@ -598,6 +663,8 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
     private static final String WATCHDOG_PREFS = "watchdog";
     private boolean rebooting;
     private boolean reloading;
+    /** Which reload `reloading` belongs to: a hung one given up on must not clear a later one's flag. */
+    private int reloadGen;
     private ConnectivityManager.NetworkCallback networkBack;
     /** elapsedRealtime when the screen last lit (the app starts lit). */
     private long litSince = SystemClock.elapsedRealtime();
@@ -673,7 +740,12 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
         }
         deadState = wifi;
         if (controller != null) controller.captureOutageLogIfDue();
-        if (rebooting || reloading) return;
+        if (reloading && OutagePolicy.reloadStuck(elapsed - lastReload)) {
+            Log.w(TAG, "Watchdog: the driver reload has hung for " + (elapsed - lastReload) / 1000 + " s; moving on");
+            reloading = false;
+            reloadGen++;
+        }
+        if (rebooting || wifiBackOn("watchdog") || reloading) return;
         boolean dark = screenDark();
         boolean changingWifi = wifiWatch != null;
         // Lit, only reloads since the screen lit count toward the wait: a wake retries at once.
@@ -704,6 +776,7 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
      */
     private void reloadDriver(OutagePolicy.Wifi wifi, boolean dark) {
         reloading = true;
+        int gen = ++reloadGen;
         lastReload = SystemClock.elapsedRealtime();
         failedReloads++;
         if (!dark && litReloadAt < litSince) litReloadAt = lastReload;
@@ -713,8 +786,30 @@ public class MainActivity extends Activity implements FrameController.Ui, FrameC
         new Thread(() -> {
             String result = WifiPower.reloadDriver(scratch);
             Log.i(TAG, "Watchdog: Wi-Fi driver " + result);
-            handler.post(() -> reloading = false);
+            handler.post(() -> {
+                if (gen == reloadGen) reloading = false;
+            });
         }, "wifi-reload").start();
+    }
+
+    /**
+     * Switches Wi-Fi back on if it is off (OutagePolicy.shouldEnableWifi):
+     * whether it asked. Android brings it up and rejoins the saved network
+     * in seconds; the watchdog takes it from there.
+     */
+    private boolean wifiBackOn(String when) {
+        try {
+            WifiManager wm = getApplicationContext().getSystemService(WifiManager.class);
+            if (wm == null || !OutagePolicy.shouldEnableWifi(wm.isWifiEnabled(), reloading, wifiWatch != null)) {
+                return false;
+            }
+            boolean asked = wm.setWifiEnabled(true);
+            Log.w(TAG, "Watchdog: Wi-Fi was switched off (" + when + "); switching it on: " + (asked ? "ok" : "refused"));
+            return asked;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Watchdog: could not switch Wi-Fi on: " + e.getMessage());
+            return false;
+        }
     }
 
     private void rebootNow() {

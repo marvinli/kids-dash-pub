@@ -16,3 +16,21 @@ export function calendarSettings(settings, calendars) {
     sharedCalendarIds: [calendars.find((entry) => !entry.kid).id],
   };
 }
+
+/**
+ * The calendars a family's dashboard reads: one per kid and one for everyone.
+ * Calendars the settings already name are kept; the rest are found or made
+ * by summary, which names the family, because one service account owns every
+ * family's calendars.
+ */
+export function wantedCalendars(settings, familyId) {
+  const summary = (name) => `Kids · ${name} · ${familyId}`;
+  return [
+    ...settings.kids.map((kid) => ({
+      kid,
+      summary: summary(kid.name),
+      id: kid.calendarId ?? undefined,
+    })),
+    { kid: null, summary: summary("Everyone"), id: settings.sharedCalendarIds[0] },
+  ];
+}

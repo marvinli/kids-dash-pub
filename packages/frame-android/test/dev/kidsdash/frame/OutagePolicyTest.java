@@ -137,6 +137,14 @@ public final class OutagePolicyTest {
         check("combined fits the cap", bothBig.length() <= OutagePolicy.MAX_LOG_CHARS);
         check("early one keeps its end (the outage's start)",
                 bothBig.indexOf("wlan0 line 4999 ") < bothBig.indexOf("== later =="));
+        check("Wi-Fi switched off is switched back on", OutagePolicy.shouldEnableWifi(false, false, false));
+        check("Wi-Fi on: nothing to do", !OutagePolicy.shouldEnableWifi(true, false, false));
+        check("not mid-reload (it switches Wi-Fi off on purpose)", !OutagePolicy.shouldEnableWifi(false, true, false));
+        check("not while a person has Wi-Fi settings open", !OutagePolicy.shouldEnableWifi(false, false, true));
+        check("a reload within its timeout is not stuck",
+                !OutagePolicy.reloadStuck(0) && !OutagePolicy.reloadStuck(90 * sec));
+        check("a reload running for minutes is given up on",
+                OutagePolicy.reloadStuck(3 * min) && OutagePolicy.reloadStuck(300 * min));
         check("tail keeps whole lines", OutagePolicy.tail(Arrays.asList("aaaa", "bb"), 6).equals("bb\n"));
 
         System.out.println("OutagePolicyTest: " + passed + " passed");

@@ -34,6 +34,8 @@ import {
   newDraft,
   withScope,
 } from "./render/add-event";
+import { backgroundsSheet } from "./render/backgrounds";
+import { CAMERA_STATES, type CameraState, showCameraState } from "./render/camera";
 import { choreDates, choresScreen } from "./render/chores";
 import { findDay, type Screen, type ViewContext } from "./render/common";
 import { detailSheet, findDetail, findWeekItem } from "./render/details";
@@ -50,6 +52,7 @@ const JOKE_SHEET = "joke";
 const TRIVIA_SHEET = "trivia";
 const HISTORY_SHEET = "history";
 const PLACE_SHEET = "place";
+const BACKGROUNDS_SHEET = "backgrounds";
 /** Panels that show the frosted backdrop (see --frost-image in app.css). */
 const FROSTED = ".weather, .kid-column, .week-strip, .week-day, .chore-panel";
 const ADD_SHEET = "add";
@@ -57,7 +60,14 @@ const ADD_CHORE_SHEET = "add-chore";
 /** Filling in an event takes longer than reading one. */
 export const ADD_CLOSE_MS = 3 * 60 * 1000;
 
-import { backdropFiles, backdropImage, type HeaderTones, headerInk, skyBlend } from "./sky";
+import {
+  backdropFiles,
+  backdropImage,
+  type HeaderTones,
+  headerInk,
+  type Light,
+  skyBlend,
+} from "./sky";
 import { art } from "./theme";
 
 /** Leave Week or Chores open this long untouched and the frame goes back to Today. */
@@ -129,6 +139,9 @@ export class App implements FrameApi {
   /** The add-chore save the shell is working on. */
   private choreRequest: string | null = null;
   private refreshedAt = 0;
+  /** What the shell last said about the camera, and the window rect last sent to it. */
+  private camera: CameraState = "none";
+  private cameraRect: string | null = null;
   /** The backdrop images last set, so a tick only repaints when the blend steps. */
   private backdrop: string | null = null;
   /**
@@ -136,6 +149,8 @@ export class App implements FrameApi {
    * after the app installs; until the shell says, every one in the build.
    */
   private paintings: ReadonlySet<string> = SHIPPED;
+  private browsedPainting = "";
+  private browsedLight: Light = "day";
 
   constructor(private readonly options: AppOptions) {
     this.now = options.now ?? (() => new Date());
@@ -191,6 +206,7 @@ export class App implements FrameApi {
       [...SHIPPED].filter((name) => backdropFiles(name).every((f) => have.has(f))),
     );
     this.renderBackdrop();
+    if (this.openItem === BACKGROUNDS_SHEET) this.openSheet(BACKGROUNDS_SHEET);
   }
 
   setPhotos(photosJson: string): void {
@@ -252,7 +268,7 @@ export class App implements FrameApi {
     if (!this.bundle || !this.choreDraft) return;
     this.openItem = ADD_CHORE_SHEET;
     this.sheetEl.innerHTML = addChoreSheet(this.choreDraft, this.bundle).__raw;
-    this.sheetEl.hidden = false;
+    this.showSheet();
   }
 
   private onChoreAction(action: string, data: DOMStringMap): void {
@@ -290,7 +306,7 @@ export class App implements FrameApi {
       this.bundle,
       typeof this.options.native.deleteEvent === "function",
     ).__raw;
-    this.sheetEl.hidden = false;
+    this.showSheet();
   }
 
   /** Typing only updates the sticker preview and the Add button, so focus stays put. */
@@ -391,6 +407,7 @@ export class App implements FrameApi {
     if (this.bundle && this.now().getTime() - this.refreshedAt >= REFRESH_MS) {
       this.screens.today.innerHTML = todayScreen(this.bundle, this.context()).__raw;
       this.alignFrost();
+      this.syncCamera();
       this.refreshedAt = this.now().getTime();
     }
     const idle = this.now().getTime() - this.lastInteraction;
@@ -415,6 +432,7 @@ export class App implements FrameApi {
       canEditEvents: this.canEdit(),
       canAddChores: typeof this.options.native.addChore === "function",
       canSleep: typeof this.options.native.sleepNow === "function",
+      camera: this.camera,
       jokeNew: this.bundle !== null && this.jokeHeard !== this.bundle.date,
       triviaNew: this.bundle !== null && !this.triviaStarted(),
     };
@@ -451,6 +469,7 @@ export class App implements FrameApi {
     ).__raw;
     this.alignFrost();
     this.updateClock();
+    this.syncCamera();
   }
 
   /**
@@ -506,6 +525,7 @@ export class App implements FrameApi {
     this.screens.today.innerHTML = todayScreen(this.bundle, ctx).__raw;
     this.renderWeek();
     this.updateClock();
+    this.syncCamera();
   }
 
   /** The Chores screen on `date` (null: today). */
@@ -557,6 +577,25 @@ export class App implements FrameApi {
 
   /** `id` is an item id, `day:<date>` for a whole day, or `settings`. */
   private openSheet(id: string): void {
+    if (id === BACKGROUNDS_SHEET) {
+      const names = [...this.paintings].sort();
+      if (!this.paintings.has(this.browsedPainting)) {
+        const current = this.options.root.dataset.backdrop ?? "";
+        this.browsedPainting = this.paintings.has(current) ? current : (names[0] ?? "");
+      }
+      const tones = BACKDROP_TONES[this.browsedPainting];
+      this.openItem = id;
+      this.sheetEl.innerHTML = backgroundsSheet(
+        names,
+        this.browsedPainting,
+        this.browsedLight,
+        tones
+          ? headerInk(tones, { from: this.browsedLight, to: this.browsedLight, amount: 0 })
+          : "dark",
+      ).__raw;
+      this.showSheet();
+      return;
+    }
     if (id === HISTORY_SHEET || id === PLACE_SHEET) {
       const place = this.bundle?.place ?? null;
       const history = this.bundle?.history ?? [];
@@ -568,7 +607,7 @@ export class App implements FrameApi {
       this.sheetEl.innerHTML = (
         place && id === PLACE_SHEET ? placeSheet(place) : historySheet(history, this.bundle.date)
       ).__raw;
-      this.sheetEl.hidden = false;
+      this.showSheet();
       return;
     }
     if (id === TRIVIA_SHEET) {
@@ -587,7 +626,7 @@ export class App implements FrameApi {
         this.triviaAt,
         this.triviaPicks,
       ).__raw;
-      this.sheetEl.hidden = false;
+      this.showSheet();
       return;
     }
     if (id === JOKE_SHEET) {
@@ -598,7 +637,7 @@ export class App implements FrameApi {
         this.jokeAt,
         this.jokeRevealed,
       ).__raw;
-      this.sheetEl.hidden = false;
+      this.showSheet();
       return;
     }
     if (id === SETTINGS_SHEET) {
@@ -612,7 +651,7 @@ export class App implements FrameApi {
         this.status,
         typeof native.openWifiSettings === "function",
       ).__raw;
-      this.sheetEl.hidden = false;
+      this.showSheet();
       return;
     }
     if (id.startsWith(DAY_SHEET)) {
@@ -625,7 +664,7 @@ export class App implements FrameApi {
       }
       this.openItem = id;
       this.sheetEl.innerHTML = daySheet(day, this.bundle, this.canEdit()).__raw;
-      this.sheetEl.hidden = false;
+      this.showSheet();
       return;
     }
     const editable =
@@ -640,7 +679,7 @@ export class App implements FrameApi {
     }
     this.openItem = id;
     this.sheetEl.innerHTML = detailSheet(detail, editable ? id : null).__raw;
-    this.sheetEl.hidden = false;
+    this.showSheet();
   }
 
   private closeSheet(): void {
@@ -651,6 +690,47 @@ export class App implements FrameApi {
     this.choreRequest = null;
     this.sheetEl.hidden = true;
     this.sheetEl.innerHTML = "";
+    this.syncCamera();
+  }
+
+  /** A sheet covers the page, so the camera's video (drawn over it by the shell) must go. */
+  private showSheet(): void {
+    this.sheetEl.hidden = false;
+    this.syncCamera();
+  }
+
+  setCamera(state: string): void {
+    if (!(CAMERA_STATES as readonly string[]).includes(state)) {
+      this.log(`Ignoring camera state ${state}`);
+      return;
+    }
+    this.camera = state as CameraState;
+    showCameraState(this.screens.today, this.camera);
+  }
+
+  /**
+   * Tells the shell where the camera window is, or that none shows: only on
+   * Today with no sheet open. Sent only when it changes.
+   */
+  private syncCamera(): void {
+    const native = this.options.native;
+    if (typeof native.setCameraRect !== "function") return;
+    const el = this.screens.today.querySelector<HTMLElement>("[data-camera-window]");
+    let rect = "";
+    if (el && this.screen === "today" && this.sheetEl.hidden) {
+      const root = this.options.root.getBoundingClientRect();
+      const scale = root.width > 0 ? root.width / 1920 : 1;
+      const r = el.getBoundingClientRect();
+      rect = JSON.stringify({
+        x: Math.round((r.left - root.left) / scale),
+        y: Math.round((r.top - root.top) / scale),
+        width: Math.round(r.width / scale),
+        height: Math.round(r.height / scale),
+      });
+    }
+    if (rect === this.cameraRect) return;
+    this.cameraRect = rect;
+    native.setCameraRect(rect);
   }
 
   private renderWeek(): void {
@@ -674,6 +754,7 @@ export class App implements FrameApi {
       this.screens[s].classList.toggle("active", active);
       this.screens[s].setAttribute("aria-hidden", String(!active));
     }
+    this.syncCamera();
   }
 
   private onClick(event: Event): void {
@@ -703,7 +784,20 @@ export class App implements FrameApi {
       this.renderAddSheet();
       return;
     }
-    if (action === "close-sheet") {
+    if (action === "backgrounds") {
+      this.browsedPainting = "";
+      this.browsedLight = "day";
+      this.openSheet(BACKGROUNDS_SHEET);
+    } else if (action === "background-step" && this.openItem === BACKGROUNDS_SHEET) {
+      const names = [...this.paintings].sort();
+      const at = names.indexOf(this.browsedPainting);
+      this.browsedPainting = names[(at + (Number(step) || 0) + names.length) % names.length] ?? "";
+      this.openSheet(BACKGROUNDS_SHEET);
+    } else if (action === "background-light" && this.openItem === BACKGROUNDS_SHEET) {
+      const light = target.dataset.light;
+      if (light === "day" || light === "dusk" || light === "night") this.browsedLight = light;
+      this.openSheet(BACKGROUNDS_SHEET);
+    } else if (action === "close-sheet") {
       this.closeSheet();
     } else if (action === "details" && item) {
       this.openSheet(item);

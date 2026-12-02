@@ -1,8 +1,16 @@
-import type { BundleKid, DashboardBundle, KidColor, TodayItem, WeekDay } from "@kids-dash/core";
+import type {
+  BundleColumn,
+  BundleKid,
+  DashboardBundle,
+  KidColor,
+  TodayItem,
+  WeekDay,
+} from "@kids-dash/core";
 import { clockFace, dayOfMonth, greeting, localTime, shortTime } from "../format";
 import { html, type Raw } from "../html";
 import { art, PALETTES, paletteStyle } from "../theme";
 import { isEditable } from "./add-event";
+import { cameraColumn } from "./camera";
 import {
   avatar,
   choreProgress,
@@ -41,6 +49,7 @@ type Entry =
 
 export function todayScreen(bundle: DashboardBundle, ctx: ViewContext): Raw {
   const hour = clockFace(ctx.now, bundle.timezone).hour;
+  const columns = todayColumns(bundle);
   return html`<div class="screen-inner today">
     <div class="today-body" style="grid-template-columns:minmax(0, 1fr) ${RAIL_WIDTH}px">
     <header class="top">
@@ -55,14 +64,30 @@ export function todayScreen(bundle: DashboardBundle, ctx: ViewContext): Raw {
         </div>
       </div>
     </header>
-      <main class="today-main" style="grid-template-columns:540px repeat(${Math.max(bundle.kids.length, 1)}, minmax(0, 1fr))">
+      <main class="today-main" style="grid-template-columns:540px repeat(${Math.max(columns.length, 1)}, minmax(0, 1fr))">
         ${weatherCard(bundle.weather, bundle.location)}
-        ${bundle.kids.length ? bundle.kids.map((kid) => kidColumn(kid, ctx, localTime(ctx.now, bundle.timezone))) : noKids()}
+        ${columns.length ? columns.map((c) => column(c, bundle, ctx)) : noKids()}
       </main>
       ${weekStrip(bundle, ctx)}
       ${rail(bundle, ctx)}
     </div>
   </div>`;
+}
+
+/**
+ * The columns beside the weather: as the bundle lists them (kids it does not
+ * have are skipped), or every kid for bundles from before columns.
+ */
+export function todayColumns(bundle: DashboardBundle): BundleColumn[] {
+  if (!bundle.columns.length) return bundle.kids.map((k) => ({ kind: "kid", kidId: k.id }));
+  const kids = new Set(bundle.kids.map((k) => k.id));
+  return bundle.columns.filter((c) => c.kind === "camera" || kids.has(c.kidId));
+}
+
+function column(c: BundleColumn, bundle: DashboardBundle, ctx: ViewContext): Raw {
+  if (c.kind === "camera") return cameraColumn(c.title, ctx.camera ?? "none");
+  const kid = bundle.kids.find((k) => k.id === c.kidId);
+  return kid ? kidColumn(kid, ctx, localTime(ctx.now, bundle.timezone)) : html``;
 }
 
 function timeOfDayArt(hour: number): "sunny" | "partly" | "night" {
@@ -163,6 +188,11 @@ function rail(bundle: DashboardBundle, ctx: ViewContext): Raw {
           )
         : ""
     }
+    ${railButton(
+      "backgrounds",
+      "Art",
+      html`<svg width="48" height="48" viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="5" width="34" height="30" rx="4" fill="#e9dcff" stroke="currentColor" stroke-width="3"/><circle cx="28" cy="14" r="4" fill="#ffc94d"/><path d="m5 31 11-15 9 12 5-7 6 10" fill="#9fd7a8" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>`,
+    )}
     ${
       ctx.canSleep
         ? railButton(

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { calendarDescription, calendarSettings } from "./calendar-settings.mjs";
+import { calendarDescription, calendarSettings, wantedCalendars } from "./calendar-settings.mjs";
 
 test("calendar setup preserves family configuration when replacing calendar IDs", () => {
   const settings = {
@@ -27,4 +27,17 @@ test("calendar setup preserves family configuration when replacing calendar IDs"
 test("calendar descriptions do not assume a frame location", () => {
   assert.match(calendarDescription({ name: "Alex" }), /What Alex sees on the dashboard/);
   assert.equal(calendarDescription(null), "Shows in every kid's column on the dashboard.");
+});
+
+test("each family's calendars are named for it, and ones in settings are kept", () => {
+  const kids = [
+    { id: "alex", name: "Alex", calendarId: "alex-cal" },
+    { id: "sam", name: "Sam", calendarId: null },
+  ];
+  assert.deepEqual(wantedCalendars({ kids, sharedCalendarIds: [] }, "rivera"), [
+    { kid: kids[0], summary: "Kids · Alex · rivera", id: "alex-cal" },
+    { kid: kids[1], summary: "Kids · Sam · rivera", id: undefined },
+    { kid: null, summary: "Kids · Everyone · rivera", id: undefined },
+  ]);
+  assert.equal(wantedCalendars({ kids: [], sharedCalendarIds: ["s"] }, "li")[0].id, "s");
 });

@@ -12,98 +12,95 @@ import {
   router,
 } from "./http";
 import type { DeviceRoute } from "./routes";
-import { lazyServices, type Services } from "./wiring";
+import { type FamilyServices, lazyServices, type Services } from "./wiring";
 
 export type DeviceEvent = APIGatewayProxyEventV2WithLambdaAuthorizer<{
   deviceId: string;
   role: CredentialRole;
+  /** The frame's family, from its credential: the only family it reaches. */
+  familyId: string;
 }>;
 
 /** Routes a frame calls with its device token (checked by the authorizer). */
 export function deviceRoutes(
-  s: Pick<
-    Services,
-    | "bundle"
-    | "completions"
-    | "chores"
-    | "events"
-    | "photos"
-    | "devices"
-    | "app"
-    | "incidents"
-    | "logger"
-  >,
+  s: Pick<Services, "forFamily" | "app" | "logger">,
 ): Record<DeviceRoute, RouteHandler<DeviceEvent>> {
+  /** A route on the frame's own family's data. */
+  const route =
+    (handle: (f: FamilyServices, event: DeviceEvent) => Promise<HttpResult>) =>
+    (event: DeviceEvent) =>
+      handle(s.forFamily(event.requestContext.authorizer.lambda.familyId), event);
+
   return {
-    "GET /v1/bundle": async (event) => {
+    "GET /v1/bundle": route(async (f, event) => {
       const deviceId = event.requestContext.authorizer.lambda.deviceId;
       const version = frameVersion(event.headers["x-frame-version"]);
       if (version !== null) {
         // Health reporting only: never worth failing the frame's poll over.
-        await s.devices.reportVersion(deviceId, version).catch((error: unknown) => {
+        await f.devices.reportVersion(deviceId, version).catch((error: unknown) => {
           s.logger.warn("version report failed", { deviceId, error: String(error) });
         });
       }
-      const result = await s.bundle.signed(deviceId, event.headers["if-none-match"]);
+      const result = await f.bundle.signed(deviceId, event.headers["if-none-match"]);
       if (result.status === "not-modified") return empty(304, { etag: result.etag });
       return json(200, result.envelope, { etag: result.etag });
-    },
+    }),
 
-    "PUT /v1/chores/{kidId}/{choreId}": async (event) => {
-      await s.completions.set(
+    "PUT /v1/chores/{kidId}/{choreId}": route(async (f, event) => {
+      await f.completions.set(
         param(event, "kidId", KidId),
         param(event, "choreId", ChoreId),
         body(event),
       );
       return empty(204);
-    },
+    }),
 
-    "POST /v1/chores": async (event) => {
-      const chore = await s.chores.addFromFrame(
+    "POST /v1/chores": route(async (f, event) => {
+      const chore = await f.chores.addFromFrame(
         event.requestContext.authorizer.lambda.deviceId,
         body(event),
       );
       return json(201, { chore });
-    },
+    }),
 
-    "POST /v1/events": async (event) => {
-      const added = await s.events.addFromFrame(
+    "POST /v1/events": route(async (f, event) => {
+      const added = await f.events.addFromFrame(
         event.requestContext.authorizer.lambda.deviceId,
         body(event),
       );
       return json(201, { event: added });
-    },
+    }),
 
-    "PUT /v1/events/{eventId}": async (event) => {
-      const edited = await s.events.editFromFrame(
+    "PUT /v1/events/{eventId}": route(async (f, event) => {
+      const edited = await f.events.editFromFrame(
         event.requestContext.authorizer.lambda.deviceId,
         param(event, "eventId", FrameEventId),
         body(event),
       );
       return json(200, { event: edited });
-    },
+    }),
 
-    "DELETE /v1/events/{eventId}": async (event) => {
-      await s.events.deleteFromFrame(
+    "DELETE /v1/events/{eventId}": route(async (f, event) => {
+      await f.events.deleteFromFrame(
         event.requestContext.authorizer.lambda.deviceId,
         param(event, "eventId", FrameEventId),
         event.queryStringParameters?.scope,
       );
       return empty(204);
-    },
+    }),
 
-    "GET /v1/photos/{kidId}": async (event) => {
-      const url = await s.photos.photoUrl(param(event, "kidId", KidId));
+    "GET /v1/photos/{kidId}": route(async (f, event) => {
+      const url = await f.photos.photoUrl(param(event, "kidId", KidId));
       return empty(302, { location: url });
-    },
+    }),
 
-    "GET /v1/slides/{sha256}": async (event) => {
-      const url = await s.photos.slideUrl(
+    "GET /v1/slides/{sha256}": route(async (f, event) => {
+      const url = await f.photos.slideUrl(
         param(event, "sha256", Sha256Hex),
         event.requestContext.authorizer.lambda.deviceId,
       );
       return empty(302, { location: url });
-    },
+    }),
 
     "GET /v1/art/{sha256}": async (event) => {
       const url = await s.app.artUrl(param(event, "sha256", Sha256Hex));
@@ -115,13 +112,13 @@ export function deviceRoutes(
       return empty(302, { location: url });
     },
 
-    "POST /v1/incidents": async (event) => {
-      const incident = await s.incidents.record(
+    "POST /v1/incidents": route(async (f, event) => {
+      const incident = await f.incidents.record(
         event.requestContext.authorizer.lambda.deviceId,
         body(event),
       );
       return json(201, { incident: { id: incident.id } });
-    },
+    }),
   };
 }
 

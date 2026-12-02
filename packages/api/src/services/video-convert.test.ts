@@ -11,7 +11,7 @@ describe("VideoConvertService", () => {
     await w.conversions.putConversion("v", "7", { state: "pending", at: "x", attempts: 2 });
     const bytes = new Uint8Array([4, 5, 6]);
     w.converter.outputs.set("v", bytes);
-    await w.services.videos.convert(item);
+    await w.home.videos.convert(item);
     const sha = createHash("sha256").update(bytes).digest("hex");
     expect(w.photos.objects.get(`slides/${sha}.mp4`)?.contentType).toBe("video/mp4");
     expect(w.conversions.records.get("v#7")).toEqual({
@@ -27,7 +27,7 @@ describe("VideoConvertService", () => {
   it("records a failure, including a result too big for the frame", async () => {
     const w = fakeWorld();
     w.converter.outputs.set("v", new Uint8Array(MAX_VIDEO_BYTES + 1));
-    await w.services.videos.convert(item);
+    await w.home.videos.convert(item);
     expect(w.conversions.records.get("v#7")).toMatchObject({ state: "failed", attempts: 1 });
     expect(w.conversions.records.get("v#7")?.error).toMatch(/over/);
     expect(w.photos.objects.size).toBe(0);

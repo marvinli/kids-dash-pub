@@ -71,14 +71,32 @@ final class WifiPower {
     }
 
     /**
+     * How long the driver swap may take before the script moves on. A healthy
+     * rmmod + insmod takes about 5 s; on a wedged chip rmmod can block in the
+     * kernel for good, and then `svc wifi enable` never ran: Wi-Fi stayed
+     * switched off (a setting that survives reboots) and the frame stayed
+     * offline through power cycles (2026-12-02).
+     */
+    static final int DRIVER_SWAP_MAX_S = 30;
+
+    /**
      * Wi-Fi off, the driver out and back in without power saving (or plain,
-     * if that fails), the bus slowed while nothing is talking over it, Wi-Fi
-     * on again whatever happened, then ps_on as it now is.
+     * if that fails) in the background, waited for at most DRIVER_SWAP_MAX_S,
+     * the bus slowed while nothing is talking over it, Wi-Fi on again whatever
+     * happened, then ps_on as it now is.
      */
     static String reloadScript() {
+        return reloadScript(DRIVER_SWAP_MAX_S);
+    }
+
+    /** reloadScript with the driver swap bounded to `swapMaxS` (tests use a short one). */
+    static String reloadScript(int swapMaxS) {
         return "svc wifi disable; sleep 3; "
-                + "if rmmod aic8800_fdrv; then "
-                + "insmod " + MODULE + " ps_on=0 || insmod " + MODULE + "; fi; "
+                + "( if rmmod aic8800_fdrv; then "
+                + "insmod " + MODULE + " ps_on=0 || insmod " + MODULE + "; fi; ) & p=$!; "
+                + "i=0; while kill -0 $p 2>/dev/null && [ $i -lt " + swapMaxS + " ]; do "
+                + "sleep 1; i=$((i+1)); done; "
+                + "kill -0 $p 2>/dev/null && echo 'driver swap stuck'; "
                 + "sleep 1; " + DEBUGFS_READY
                 + "echo " + SDIO_HZ + " > " + SDIO_CLOCK + " 2>/dev/null; "
                 + "sleep 1; svc wifi enable; cat " + PS_PARAM;

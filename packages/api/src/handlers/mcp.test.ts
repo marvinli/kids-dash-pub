@@ -1,8 +1,8 @@
-import { AdminApiError } from "@kids-dash/mcp/transport";
+import { AdminApiError, FamilyAdmin } from "@kids-dash/mcp/transport";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { describe, expect, it } from "vitest";
-import { fakeWorld } from "../../test/fakes";
+import { FAMILY, fakeWorld } from "../../test/fakes";
 import { adminRoutes } from "./admin";
 import { router } from "./http";
 import { InProcessAdmin, matchRoute } from "./in-process-admin";
@@ -102,11 +102,11 @@ describe("hosted MCP", () => {
     const handle = createMcpHandler(() => w.services);
     const post = (token: string | null) =>
       bridge(handle, token)("https://api.example/mcp", { method: "POST", body: "{}" });
-    const { token: deviceToken } = await w.services.devices.register({
+    const { token: deviceToken } = await w.home.devices.register({
       name: "Kitchen",
       role: "device",
     });
-    const { token: agentToken } = await w.services.devices.register({
+    const { token: agentToken } = await w.home.devices.register({
       name: "Duet",
       role: "agent",
     });
@@ -156,18 +156,23 @@ describe("hosted MCP", () => {
 
 describe("InProcessAdmin", () => {
   it("matches concrete paths to admin routes", () => {
-    expect(matchRoute("PUT", "/admin/chores/maya/make-bed")).toEqual({
-      routeKey: "PUT /admin/chores/{kidId}/{choreId}",
-      pathParameters: { kidId: "maya", choreId: "make-bed" },
+    expect(matchRoute("PUT", "/admin/families/oak/chores/maya/make-bed")).toEqual({
+      routeKey: "PUT /admin/families/{familyId}/chores/{kidId}/{choreId}",
+      pathParameters: { familyId: "oak", kidId: "maya", choreId: "make-bed" },
     });
-    expect(matchRoute("GET", "/admin/settings")?.routeKey).toBe("GET /admin/settings");
-    expect(matchRoute("PATCH", "/admin/settings")).toBeNull();
+    expect(matchRoute("GET", "/admin/families/oak/settings")?.routeKey).toBe(
+      "GET /admin/families/{familyId}/settings",
+    );
+    expect(matchRoute("PATCH", "/admin/families/oak/settings")).toBeNull();
     expect(matchRoute("GET", "/admin/nope")).toBeNull();
   });
 
   it("passes queries and bodies through and raises API errors", async () => {
     const w = fakeWorld();
-    const admin = new InProcessAdmin(router(adminRoutes(w.services), w.logger), "agent-1");
+    const admin = new FamilyAdmin(
+      new InProcessAdmin(router(adminRoutes(w.services), w.logger), "agent-1", "oak"),
+      "oak",
+    );
     await admin.request("PUT", "/admin/chores/maya/bed", { body: { title: "Make bed" } });
     const listed = await admin.request<{ chores: unknown[] }>("GET", "/admin/chores", {
       query: { kidId: "maya", other: undefined },
@@ -190,5 +195,71 @@ describe("InProcessAdmin", () => {
       status: 403,
     });
     await expect(admin.request("GET", "/admin/app")).rejects.toMatchObject({ status: 403 });
+    // So does the family registry.
+    await expect(admin.request("GET", "/admin/families")).rejects.toMatchObject({ status: 403 });
+    await expect(
+      admin.request("POST", "/admin/families", { body: { id: "x", name: "X" } }),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("refuses another family's routes, whatever path is asked for", async () => {
+    const w = fakeWorld();
+    const other = w.addFamily("rivera", structuredClone(FAMILY));
+    const admin = new InProcessAdmin(router(adminRoutes(w.services), w.logger), "agent-1", "oak");
+    await expect(admin.request("GET", "/admin/families/rivera/settings")).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(
+      admin.request("PUT", "/admin/families/rivera/notes/2026-11-16/x", {
+        body: { owner: { kind: "everyone" }, text: "hi" },
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(other.notes.items.size).toBe(0);
+    const own = await admin.request<{ settings: unknown }>("GET", "/admin/families/oak/settings");
+    expect(own.settings).not.toBeNull();
+  });
+});
+
+describe("hosted MCP families", () => {
+  it("manages the signed-in person's own family only", async () => {
+    const w = fakeWorld();
+    const rivera = w.addFamily("rivera", structuredClone(FAMILY));
+    w.directory.groups.set("aunt", ["dashboard", "family-rivera"]);
+    const handle = createMcpHandler(() => w.services);
+    const client = new Client({ name: "agent", version: "1" });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL("https://api.example/mcp"), {
+        fetch: bridge(handle, "jwt.aunt.sig"),
+      }),
+    );
+    const added = await client.callTool({
+      name: "set_note",
+      arguments: {
+        date: "2026-11-16",
+        noteId: "book",
+        owner: { kind: "everyone" },
+        text: "Library day",
+      },
+    });
+    expect(added.isError).toBeFalsy();
+    expect(rivera.notes.items.size).toBe(1);
+    expect(w.notes.items.size).toBe(0);
+    await client.close();
+  });
+
+  it("turns away accounts without exactly one family", async () => {
+    const w = fakeWorld();
+    w.addFamily("rivera");
+    w.directory.groups.set("none", ["dashboard"]);
+    w.directory.groups.set("both", ["dashboard", "family-oak", "family-rivera"]);
+    w.directory.groups.set("norole", ["family-oak"]);
+    const handle = createMcpHandler(() => w.services);
+    for (const who of ["none", "both", "norole"]) {
+      const result = await bridge(handle, `jwt.${who}.sig`)("https://api.example/mcp", {
+        method: "POST",
+        body: "{}",
+      });
+      expect(result.status).toBe(401);
+    }
   });
 });

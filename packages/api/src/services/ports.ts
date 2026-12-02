@@ -3,6 +3,7 @@ import type {
   Chore,
   CredentialRole,
   DeviceSettings,
+  FamilyInfo,
   FrameIncident,
   HistoryEvent,
   IsoDate,
@@ -156,6 +157,8 @@ export interface CompletionStore {
 
 export interface DeviceRecord {
   id: string;
+  /** The family the credential belongs to; it reaches that family's data only. */
+  familyId: string;
   name: string;
   role: CredentialRole;
   /** sha256 hex of the token secret; the secret itself is never stored. */
@@ -169,10 +172,37 @@ export interface DeviceRecord {
   appVersionAt: string | null;
 }
 
+/**
+ * Credentials. The table holds every family's; a family's services get a
+ * view of their own (services/family-scope.ts `familyDevices`).
+ */
 export interface DeviceStore {
   get(id: string): Promise<DeviceRecord | null>;
   list(): Promise<DeviceRecord[]>;
   put(device: DeviceRecord): Promise<void>;
+}
+
+/** The families this deployment serves. */
+export interface FamilyStore {
+  get(id: string): Promise<FamilyInfo | null>;
+  list(): Promise<FamilyInfo[]>;
+  /** Adds a family; false when the id is taken. */
+  create(family: FamilyInfo): Promise<boolean>;
+}
+
+/**
+ * Which family uses each Google calendar and Drive folder. One service
+ * account reads them all, so without this one family could name another's
+ * calendar in its settings and see its events. Resources are strings such as
+ * `calendar:<id>` and `folder:<id>`.
+ */
+export interface ClaimStore {
+  /** Claims for `familyId`; true if it now holds it, false if another family does. */
+  claim(resource: string, familyId: string): Promise<boolean>;
+  /** Gives it up, if `familyId` holds it. */
+  release(resource: string, familyId: string): Promise<void>;
+  /** Everything `familyId` holds. */
+  listFor(familyId: string): Promise<string[]>;
 }
 
 /** Outage reports frames send once they are back online. */

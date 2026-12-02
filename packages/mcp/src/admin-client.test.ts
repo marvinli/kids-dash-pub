@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { AdminApiError, AdminClient, clientFromEnv, regionFromApiUrl } from "./admin-client";
+import {
+  AdminApiError,
+  AdminClient,
+  clientFromEnv,
+  familyFromEnv,
+  regionFromApiUrl,
+} from "./admin-client";
+import { FamilyAdmin, familyPath } from "./transport";
 
 const credentials = async () => ({ accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" });
 
@@ -75,5 +82,46 @@ describe("configuration", () => {
       clientFromEnv({ KIDS_DASH_API_URL: "https://example.com", AWS_REGION: "eu-west-1" }),
     ).toBeInstanceOf(AdminClient);
     expect(clientFromEnv({ KIDS_DASH_API_URL: "https://example.com" })).toBeInstanceOf(AdminClient);
+  });
+});
+
+describe("one family's admin API", () => {
+  it("reads the family from the environment", () => {
+    expect(familyFromEnv({})).toBeNull();
+    expect(familyFromEnv({ KIDS_DASH_FAMILY: " " })).toBeNull();
+    expect(familyFromEnv({ KIDS_DASH_FAMILY: "rivera" })).toBe("rivera");
+    expect(() => familyFromEnv({ KIDS_DASH_FAMILY: "../x" })).toThrow(/not a family id/);
+  });
+
+  it("puts family paths under the family and leaves shared ones alone", () => {
+    expect(familyPath("/admin/settings", "rivera")).toBe("/admin/families/rivera/settings");
+    expect(familyPath("/admin/chores/lola/bed", "rivera")).toBe(
+      "/admin/families/rivera/chores/lola/bed",
+    );
+    for (const shared of [
+      "/admin/families",
+      "/admin/families/oak/settings",
+      "/admin/app",
+      "/admin/app/upload",
+      "/admin/art/upload",
+      "/admin/signing-key",
+      "/elsewhere",
+    ]) {
+      expect(familyPath(shared, "rivera")).toBe(shared);
+    }
+  });
+
+  it("sends every request through the family's paths", async () => {
+    const calls: unknown[][] = [];
+    const inner = {
+      request: async (...args: unknown[]) => {
+        calls.push(args);
+        return "ok";
+      },
+    } as unknown as AdminClient;
+    const admin = new FamilyAdmin(inner, "rivera");
+    expect(admin.familyId).toBe("rivera");
+    expect(await admin.request("GET", "/admin/notes", { query: { from: "a" } })).toBe("ok");
+    expect(calls).toEqual([["GET", "/admin/families/rivera/notes", { query: { from: "a" } }]]);
   });
 });

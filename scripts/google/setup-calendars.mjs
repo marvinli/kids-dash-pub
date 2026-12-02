@@ -1,8 +1,9 @@
-// Creates the dashboard's calendars, owned by the sync service account and
-// shared with a person as owner, then points the dashboard settings at them.
-// Idempotent: calendars are found by name, sharing is only added if missing.
+// Creates one family's dashboard calendars, owned by the sync service account
+// and shared with a person as owner, then points that family's settings at
+// them. Idempotent: calendars already in settings are kept, others are found
+// by name (which names the family), sharing is only added if missing.
 //
-//   AWS_PROFILE="<your-profile>" KIDS_DASH_API_URL=<ApiUrl> \
+//   AWS_PROFILE="<your-profile>" KIDS_DASH_API_URL=<ApiUrl> KIDS_DASH_FAMILY=<family id> \
 //     node scripts/google/setup-calendars.mjs --share-with you@example.com
 //
 // The service account key is read from the KidsDash-Data secret into memory
@@ -11,12 +12,17 @@ import { execFileSync } from "node:child_process";
 import { createSign } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { calendarDescription, calendarSettings } from "./calendar-settings.mjs";
+import { calendarDescription, calendarSettings, wantedCalendars } from "./calendar-settings.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const shareWith = process.argv[process.argv.indexOf("--share-with") + 1];
 if (!process.argv.includes("--share-with") || !shareWith?.includes("@")) {
   console.error("usage: setup-calendars.mjs --share-with <google account email>");
+  process.exit(2);
+}
+const family = process.env.KIDS_DASH_FAMILY;
+if (!family) {
+  console.error("Set KIDS_DASH_FAMILY to the family whose calendars to set up");
   process.exit(2);
 }
 const API = "https://www.googleapis.com/calendar/v3";
@@ -89,14 +95,13 @@ async function google(method, path, body) {
 
 const settings = admin("GET", "/admin/settings").settings;
 if (!settings) throw new Error("Configure the kids in settings first");
-const wanted = [
-  ...settings.kids.map((kid) => ({ kid, summary: `Kids · ${kid.name}` })),
-  { kid: null, summary: "Kids · Everyone" },
-];
+const wanted = wantedCalendars(settings, family);
 
 const existing = (await google("GET", "/users/me/calendarList")).items ?? [];
 for (const entry of wanted) {
-  let calendar = existing.find((c) => c.summary === entry.summary);
+  let calendar = entry.id
+    ? existing.find((c) => c.id === entry.id)
+    : existing.find((c) => c.summary === entry.summary);
   if (!calendar) {
     calendar = await google("POST", "/calendars", {
       summary: entry.summary,

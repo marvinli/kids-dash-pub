@@ -196,7 +196,7 @@ describe("ApiStack", () => {
     const policy = Object.entries(api.findResources("AWS::IAM::Policy")).find(([name]) =>
       name.startsWith("ConvertVideoFunction"),
     )?.[1];
-    expect(JSON.stringify(policy)).toContain("/slides/*");
+    expect(JSON.stringify(policy)).toContain("/families/*/slides/*");
     expect(JSON.stringify(policy)).not.toContain("s3:DeleteObject");
   });
 
@@ -205,7 +205,7 @@ describe("ApiStack", () => {
     const sync = Object.entries(policies).find(([id]) => id.startsWith("SyncFunction"))?.[1];
     const statements = JSON.stringify(sync);
     expect(statements).toContain("s3:PutObject");
-    expect(statements).toContain("/slides/*");
+    expect(statements).toContain("/families/*/slides/*");
     api.hasResourceProperties("AWS::Lambda::Function", { Timeout: 300, MemorySize: 1024 });
   });
 

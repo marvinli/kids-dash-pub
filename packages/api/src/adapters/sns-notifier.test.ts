@@ -8,9 +8,9 @@ const sns = mockClient(SNSClient);
 beforeEach(() => sns.reset());
 
 describe("SnsNotifier", () => {
-  it("publishes to the topic, subject capped at SNS's limit", async () => {
+  it("publishes to the topic, subject capped at SNS's limit, tagged with the family", async () => {
     sns.on(PublishCommand).resolves({ MessageId: "m" });
-    await new SnsNotifier(new SNSClient({ region: "us-east-1" }), "arn:topic").send(
+    await new SnsNotifier(new SNSClient({ region: "us-east-1" }), "arn:topic", "oak").send(
       "x".repeat(150),
       "body",
     );
@@ -18,6 +18,7 @@ describe("SnsNotifier", () => {
       TopicArn: "arn:topic",
       Subject: "x".repeat(100),
       Message: "body",
+      MessageAttributes: { familyId: { DataType: "String", StringValue: "oak" } },
     });
   });
 });

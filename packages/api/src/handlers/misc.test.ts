@@ -16,11 +16,11 @@ const authEvent = (authorization?: string) =>
 describe("authorizer", () => {
   it("authorizes registered devices and passes the device id on", async () => {
     const w = fakeWorld();
-    const { device, token } = await w.services.devices.register({ name: "Frame" });
+    const { device, token } = await w.home.devices.register({ name: "Frame" });
     const authorize = createAuthorizer(() => w.services);
     expect(await authorize(authEvent(`Bearer ${token}`))).toEqual({
       isAuthorized: true,
-      context: { deviceId: device.id, role: "device" },
+      context: { deviceId: device.id, role: "device", familyId: "oak" },
     });
     expect(await authorize(authEvent())).toEqual({ isAuthorized: false });
   });
@@ -41,7 +41,9 @@ describe("authorizer", () => {
 describe("watch handler", () => {
   it("runs the watch service", async () => {
     const w = fakeWorld();
-    expect(await createWatchHandler(() => w.services)()).toEqual({ offline: [], sent: 0 });
+    expect(await createWatchHandler(() => w.services)()).toEqual({
+      oak: { offline: [], sent: 0 },
+    });
   });
 });
 
@@ -50,24 +52,42 @@ describe("convert-video handler", () => {
     const w = fakeWorld();
     w.converter.outputs.set("v", new Uint8Array([1]));
     const handler = createConvertVideoHandler(() => w.services);
-    await handler({ sourceId: "v", version: "2", kind: "video", sizeBytes: 5, durationMs: null });
+    const item = { sourceId: "v", version: "2", kind: "video", sizeBytes: 5, durationMs: null };
+    await handler({ ...item, familyId: "oak" });
     expect(w.conversions.records.get("v#2")?.state).toBe("done");
+    // Stored in the family's part of the bucket.
+    expect([...w.bucket.objects.keys()][0]).toMatch(/^families\/oak\/slides\/[0-9a-f]{64}\.mp4$/);
+    await expect(handler(item)).rejects.toThrow();
     await expect(handler({ sourceId: "v" })).rejects.toThrow();
   });
 });
 
 describe("sync handler", () => {
-  it("runs the sync service", async () => {
+  it("syncs every family, and one failing does not stop the others", async () => {
     const w = fakeWorld();
+    const broken = w.addFamily("broken");
+    broken.settings.get = async () => {
+      throw new Error("throttled");
+    };
+    w.addFamily("empty");
     expect(await createSyncHandler(() => w.services)()).toEqual({
-      calendar: "ok",
-      events: 0,
-      weather: "ok",
-      trivia: "ok",
-      history: "ok",
-      place: "ok",
-      slides: "skipped",
-      slideCount: 0,
+      oak: {
+        calendar: "ok",
+        events: 0,
+        weather: "ok",
+        trivia: "ok",
+        history: "ok",
+        place: "ok",
+        slides: "skipped",
+        slideCount: 0,
+      },
+      broken: { error: "Error: throttled" },
+      empty: expect.objectContaining({ calendar: "skipped" }),
+    });
+    expect(w.logger.lines).toContainEqual({
+      level: "error",
+      message: "sync failed",
+      fields: { familyId: "broken", error: "Error: throttled" },
     });
   });
 });
@@ -101,8 +121,10 @@ describe("wiring", () => {
     });
     expect(services.signer.keyId).toBe("abc");
     expect(Object.keys(services).sort()).toEqual(
+      ["app", "credentials", "families", "forFamily", "logger", "oauth", "signer"].sort(),
+    );
+    expect(Object.keys(services.forFamily("oak")).sort()).toEqual(
       [
-        "app",
         "bundle",
         "chores",
         "completions",
@@ -110,15 +132,13 @@ describe("wiring", () => {
         "events",
         "family",
         "incidents",
-        "logger",
-        "oauth",
         "photos",
-        "signer",
         "sync",
         "videos",
         "watch",
       ].sort(),
     );
+    expect(services.forFamily("rivera")).not.toBe(services.forFamily("oak"));
     expect(() => services.oauth.protectedResource("https://api.example")).toThrow(/not set up/);
   });
 
@@ -145,7 +165,8 @@ describe("wiring", () => {
       GOOGLE_SECRET_ARN: "arn:aws:secretsmanager:us-east-1:1:secret:g",
       ALERT_TOPIC_ARN: "arn:aws:sns:us-east-1:1:alerts",
     });
-    expect(services.watch).toBeDefined();
+    expect(services.forFamily("oak").watch).toBeDefined();
+    expect(services.forFamily("oak")).toBe(services.forFamily("oak"));
   });
 
   it("builds lazily from process.env once", () => {

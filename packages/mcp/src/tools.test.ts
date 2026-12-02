@@ -42,6 +42,7 @@ describe("tools map onto admin API calls", () => {
             sharedCalendarIds: [],
             sleep: null,
             slideshowFolderId: null,
+            today: null,
           },
         },
       ],
@@ -131,6 +132,12 @@ describe("tools map onto admin API calls", () => {
         { body: { slideshowFolderId: null, greetingName: "Nana" } },
       ],
     ],
+    ["list_families", {}, ["GET", "/admin/families"]],
+    [
+      "create_family",
+      { id: "rivera", name: "The Riveras" },
+      ["POST", "/admin/families", { body: { id: "rivera", name: "The Riveras" } }],
+    ],
     ["sync_now", {}, ["POST", "/admin/sync"]],
     ["preview_dashboard", {}, ["GET", "/admin/bundle"]],
   ])("%s", async (name, input, expected) => {
@@ -160,6 +167,8 @@ describe("tools map onto admin API calls", () => {
               "set_device_settings",
               "list_incidents",
               "get_incident",
+              "list_families",
+              "create_family",
             ].includes(n),
         )
         .sort(),
@@ -168,7 +177,7 @@ describe("tools map onto admin API calls", () => {
   });
 
   it("covers every tool", () => {
-    expect(TOOLS).toHaveLength(19);
+    expect(TOOLS).toHaveLength(21);
     expect(new Set(TOOLS.map((t) => t.name)).size).toBe(TOOLS.length);
   });
 });

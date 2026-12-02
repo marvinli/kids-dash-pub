@@ -25,7 +25,7 @@ describe("AppService", () => {
       key: `app/${sha(bytes)}.apk`,
       publishedAt: "2026-11-16T12:42:00.000Z",
     });
-    expect(w.photos.objects.get(release.key)).toEqual({ bytes, contentType: APK_CONTENT_TYPE });
+    expect(w.bucket.objects.get(release.key)).toEqual({ bytes, contentType: APK_CONTENT_TYPE });
     expect(await w.services.app.current()).toEqual(release);
   });
 
@@ -41,7 +41,7 @@ describe("AppService", () => {
       versionName: "1.1",
       dataBase64: b64(apk(2)),
     });
-    expect([...w.photos.objects.keys()]).toEqual([second.key]);
+    expect([...w.bucket.objects.keys()]).toEqual([second.key]);
     expect(first.key).not.toBe(second.key);
 
     // The same bytes under a newer versionCode keep the (shared) file.
@@ -51,7 +51,7 @@ describe("AppService", () => {
       dataBase64: b64(apk(2)),
     });
     expect(third.key).toBe(second.key);
-    expect([...w.photos.objects.keys()]).toEqual([second.key]);
+    expect([...w.bucket.objects.keys()]).toEqual([second.key]);
   });
 
   it("rejects versions that are not newer, non-APKs and bad base64", async () => {
@@ -76,7 +76,7 @@ describe("AppService", () => {
       w.services.app.publish({ versionCode: 0, versionName: "x", dataBase64: b64(apk()) }),
     ).rejects.toThrow();
     expect((await w.services.app.current())?.versionCode).toBe(4);
-    expect(w.photos.objects.size).toBe(1);
+    expect(w.bucket.objects.size).toBe(1);
   });
 
   it("publishes a build uploaded straight to storage, checked against its hash", async () => {
@@ -93,7 +93,7 @@ describe("AppService", () => {
       w.services.app.publish({ versionCode: 7, versionName: "1.7", sha256: hash }),
     ).rejects.toBeInstanceOf(InvalidRequestError);
 
-    await w.photos.put(`app/${hash}.apk`, bytes, APK_CONTENT_TYPE);
+    await w.bucket.put(`app/${hash}.apk`, bytes, APK_CONTENT_TYPE);
     const release = await w.services.app.publish({
       versionCode: 7,
       versionName: "1.7",
@@ -104,22 +104,22 @@ describe("AppService", () => {
 
     // An upload that does not match its name, or is not an APK, is refused and removed.
     const wrong = "b".repeat(64);
-    await w.photos.put(`app/${wrong}.apk`, apk(8), APK_CONTENT_TYPE);
+    await w.bucket.put(`app/${wrong}.apk`, apk(8), APK_CONTENT_TYPE);
     await expect(
       w.services.app.publish({ versionCode: 8, versionName: "1.8", sha256: wrong }),
     ).rejects.toBeInstanceOf(InvalidRequestError);
     const jpeg = new Uint8Array([0xff, 0xd8, 0xff]);
-    await w.photos.put(`app/${sha(jpeg)}.apk`, jpeg, APK_CONTENT_TYPE);
+    await w.bucket.put(`app/${sha(jpeg)}.apk`, jpeg, APK_CONTENT_TYPE);
     await expect(
       w.services.app.publish({ versionCode: 8, versionName: "1.8", sha256: sha(jpeg) }),
     ).rejects.toBeInstanceOf(InvalidRequestError);
-    expect([...w.photos.objects.keys()]).toEqual([release.key]);
+    expect([...w.bucket.objects.keys()]).toEqual([release.key]);
     // Re-publishing the current bytes under a newer code keeps the file.
-    w.photos.objects.set(release.key, { bytes: apk(0), contentType: APK_CONTENT_TYPE });
+    w.bucket.objects.set(release.key, { bytes: apk(0), contentType: APK_CONTENT_TYPE });
     await expect(
       w.services.app.publish({ versionCode: 9, versionName: "1.9", sha256: hash }),
     ).rejects.toBeInstanceOf(InvalidRequestError);
-    expect(w.photos.objects.has(release.key)).toBe(true);
+    expect(w.bucket.objects.has(release.key)).toBe(true);
   });
 
   it("presigns only the current release", async () => {
@@ -139,7 +139,7 @@ describe("AppService", () => {
   it("hands out upload URLs only for the paintings not stored yet, and reads them by hash", async () => {
     const w = fakeWorld();
     const [a, b] = ["a".repeat(64), "b".repeat(64)];
-    await w.photos.put(`art/${a}.webp`, new Uint8Array([1]), ART_CONTENT_TYPE);
+    await w.bucket.put(`art/${a}.webp`, new Uint8Array([1]), ART_CONTENT_TYPE);
     expect(await w.services.app.artUploads({ sha256s: [a, b, b] })).toEqual({
       contentType: "image/webp",
       uploads: [

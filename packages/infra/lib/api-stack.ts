@@ -35,6 +35,9 @@ export const SYNC_INTERVAL = Duration.minutes(15);
 export const AUTHORIZER_CACHE = Duration.minutes(5);
 /** How often the watch looks for frames that stopped checking in. */
 export const WATCH_INTERVAL = Duration.minutes(10);
+/** Slideshow objects in the photos bucket, every family's (services/family-scope.ts). */
+const FAMILY_SLIDES = "families/*/slides/*";
+
 /** The role (Cognito group) an account needs to use the hosted MCP. */
 export const MCP_GROUP = "dashboard";
 
@@ -117,8 +120,9 @@ export class ApiStack extends Stack {
 
     props.table.grantReadWriteData(sync);
     props.googleSecret.grantRead(sync);
-    props.photos.grantReadWrite(sync, "slides/*");
-    props.photos.grantDelete(sync, "slides/*");
+    // Each family's slideshow is under families/<familyId>/slides/.
+    props.photos.grantReadWrite(sync, FAMILY_SLIDES);
+    props.photos.grantDelete(sync, FAMILY_SLIDES);
 
     // Slideshow videos are converted for the frame (1080p SDR H.264) by ffmpeg
     // in their own function: minutes of CPU each, started by whichever sync
@@ -153,7 +157,7 @@ export class ApiStack extends Stack {
     convertVideo.configureAsyncInvoke({ retryAttempts: 0 });
     props.table.grantReadWriteData(convertVideo);
     props.googleSecret.grantRead(convertVideo);
-    props.photos.grantPut(convertVideo, "slides/*");
+    props.photos.grantPut(convertVideo, FAMILY_SLIDES);
 
     // Agents get the admin use cases minus credentials and signing: settings
     // changes may delete a removed kid's photo, and sync_now reads Google.

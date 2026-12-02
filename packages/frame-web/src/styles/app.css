@@ -144,7 +144,8 @@ button:active {
 }
 
 [data-header="light"] .top h1,
-[data-header="light"] .clock-time {
+[data-header="light"] .clock-time,
+[data-header="light"] .chore-day-name {
   color: #fff7ee;
   text-shadow: 0 4px 0 rgba(28, 22, 52, 0.55);
 }
@@ -152,6 +153,7 @@ button:active {
 [data-header="light"] .top .subline:not(.family-notes),
 [data-header="light"] .clock-date,
 [data-header="light"] .week-dates,
+[data-header="light"] .chore-day-rel,
 [data-header="light"] .gear-button {
   color: #f1e8ff;
   text-shadow: 0 2px 0 rgba(28, 22, 52, 0.6);
@@ -1060,6 +1062,48 @@ button:active {
 .activity.is-next,
 .special.is-next {
   box-shadow: inset 0 0 0 3px var(--kid-ink);
+}
+
+/* A live camera in a Today column. The shell draws the video natively over
+   .camera-window (letterboxed to the feed's shape), so the page only paints a
+   static dark well with a status line under it: no video in the WebView. */
+.camera-column .kid-name-row {
+  gap: 16px;
+}
+
+.camera-icon {
+  flex-shrink: 0;
+}
+
+.camera-live {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: #ff5d7a;
+  color: #fff;
+  font-family: var(--display);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.camera-window {
+  flex: 1;
+  min-height: 0;
+  border-radius: 18px;
+  background: #2b2433;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.camera-message {
+  margin: 0;
+  color: #e9e2f5;
+  font-size: 28px;
+  text-align: center;
 }
 
 .kid-name-row h2,
@@ -2055,6 +2099,82 @@ button.more-chip {
 
 .sheet[hidden] {
   display: none;
+}
+
+/* Full-frame painting with static controls. Ink follows the measured header
+ * brightness; translucent button faces keep controls legible over busy art. */
+.backgrounds-sheet {
+  --browse-ink: #4a3a3a;
+  --browse-face: rgba(255, 247, 238, 0.88);
+  --browse-inverse: #fff7ee;
+  position: absolute;
+  inset: 0;
+  background: var(--paper);
+  color: var(--browse-ink);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 24px 48px;
+}
+
+.backgrounds-sheet[data-ink="light"] {
+  --browse-ink: #fff7ee;
+  --browse-face: rgba(38, 30, 36, 0.88);
+  --browse-inverse: #4a3a3a;
+}
+
+.backgrounds-painting {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.backgrounds-top,
+.backgrounds-controls {
+  position: relative;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.backgrounds-top > div {
+  max-width: 1200px;
+  text-shadow: 0 2px 0 var(--browse-inverse);
+}
+
+.backgrounds-sheet .header-button {
+  color: var(--browse-ink);
+  background: var(--browse-face);
+  border-color: var(--browse-ink);
+  box-shadow: 0 4px 0 var(--browse-ink);
+}
+
+.backgrounds-top h2 {
+  font-size: 36px;
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.backgrounds-top p {
+  font-size: 22px;
+  margin: 4px 0 0;
+}
+
+.backgrounds-lights {
+  display: flex;
+  gap: 16px;
+}
+
+.backgrounds-lights .header-button[aria-pressed="true"] {
+  background: var(--browse-ink);
+  color: var(--browse-inverse);
 }
 
 /* The joke of the day: setup, a big "Tell me!", then the punchline with a hop. */

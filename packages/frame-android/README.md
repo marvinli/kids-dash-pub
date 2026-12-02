@@ -12,6 +12,9 @@ kiosk WebView for `packages/frame-web`, plus the parts a web page should not do.
   the frame shows the day before Wi-Fi is back.
 - **Photos**: follows the API's redirect to S3 by hand (the token never goes to
   S3), checks each photo's SHA-256 against the bundle, caches by hash.
+- **Plays** the frame's camera (if one is set up with `frame.mjs camera`) in
+  a native video view over a Today camera column; see "Today's columns and
+  the camera" in docs/architecture.md.
 - **Serves** the page from `https://frame.kidsdash.local/` out of the APK's
   assets. Every other request is refused, file access is off, navigation is
   blocked, so the page cannot reach the network.

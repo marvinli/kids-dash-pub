@@ -3,6 +3,7 @@ import {
   addDays,
   type CalendarEntry,
   type Chore,
+  type FamilyInfo,
   type FrameIncident,
   type HistoryEvent,
   type Note,
@@ -12,13 +13,20 @@ import {
   type TriviaQuestion,
   type Weather,
 } from "@kids-dash/core";
-import type { Services } from "../src/handlers/wiring";
+import type { FamilyServices, Services } from "../src/handlers/wiring";
 import { AppService } from "../src/services/app-service";
 import { BundleService } from "../src/services/bundle-service";
 import { ChoreService } from "../src/services/chore-service";
 import { CompletionService } from "../src/services/completion-service";
 import { DeviceService } from "../src/services/device-service";
 import { EventService } from "../src/services/event-service";
+import { FamiliesService } from "../src/services/families-service";
+import {
+  FamilyClaims,
+  familyDevices,
+  familyPhotos,
+  familyPrefix,
+} from "../src/services/family-scope";
 import { FamilyService } from "../src/services/family-service";
 import { IncidentService } from "../src/services/incident-service";
 import { OAuthService } from "../src/services/oauth-service";
@@ -30,11 +38,13 @@ import type {
   CalendarSnapshot,
   CalendarWriter,
   ChoreStore,
+  ClaimStore,
   Clock,
   CompletionStore,
   CounterStore,
   DeviceRecord,
   DeviceStore,
+  FamilyStore,
   FrameWatchStore,
   HistoryReader,
   IncidentStore,
@@ -115,7 +125,12 @@ export class MemoryNotes implements NoteStore {
   }
 }
 
+/**
+ * A family's snapshots. The app release and place lists are shared by every
+ * family, as in DynamoDB: a family made with `shared` keeps those there.
+ */
 export class MemorySnapshots implements SnapshotStore {
+  constructor(private readonly shared?: MemorySnapshots) {}
   calendar: CalendarSnapshot | null = null;
   weather: WeatherSnapshot | null = null;
   trivia: TriviaSnapshot | null = null;
@@ -147,11 +162,12 @@ export class MemorySnapshots implements SnapshotStore {
   async deleteLegacySlides() {
     this.legacySlides = null;
   }
-  async getApp() {
-    return this.app;
+  async getApp(): Promise<AppReleaseRecord | null> {
+    return this.shared ? this.shared.getApp() : this.app;
   }
   async putApp(release: AppReleaseRecord) {
-    this.app = release;
+    if (this.shared) await this.shared.putApp(release);
+    else this.app = release;
   }
   async getCalendar() {
     return this.calendar;
@@ -177,11 +193,12 @@ export class MemorySnapshots implements SnapshotStore {
   async putToday(s: TodaySnapshot) {
     this.today = s;
   }
-  async getPlaces(kind: PlaceKind) {
-    return this.places.get(kind) ?? null;
+  async getPlaces(kind: PlaceKind): Promise<PlacesSnapshot | null> {
+    return this.shared ? this.shared.getPlaces(kind) : (this.places.get(kind) ?? null);
   }
   async putPlaces(kind: PlaceKind, s: PlacesSnapshot) {
-    this.places.set(kind, s);
+    if (this.shared) await this.shared.putPlaces(kind, s);
+    else this.places.set(kind, s);
   }
 }
 
@@ -211,6 +228,38 @@ export class MemoryDevices implements DeviceStore {
   }
 }
 
+export class MemoryFamilies implements FamilyStore {
+  items = new Map<string, FamilyInfo>();
+  async get(id: string) {
+    return this.items.get(id) ?? null;
+  }
+  async list() {
+    return [...this.items.values()];
+  }
+  async create(family: FamilyInfo) {
+    if (this.items.has(family.id)) return false;
+    this.items.set(family.id, family);
+    return true;
+  }
+}
+
+/** Google resources by family, as DynamoDB's CLAIM partition holds them. */
+export class MemoryClaims implements ClaimStore {
+  owners = new Map<string, string>();
+  async claim(resource: string, familyId: string) {
+    const owner = this.owners.get(resource);
+    if (owner !== undefined && owner !== familyId) return false;
+    this.owners.set(resource, familyId);
+    return true;
+  }
+  async release(resource: string, familyId: string) {
+    if (this.owners.get(resource) === familyId) this.owners.delete(resource);
+  }
+  async listFor(familyId: string) {
+    return [...this.owners].filter(([, f]) => f === familyId).map(([r]) => r);
+  }
+}
+
 export class MemoryPhotos implements PhotoStore {
   objects = new Map<string, { bytes: Uint8Array; contentType: string }>();
   async put(key: string, bytes: Uint8Array, contentType: string) {
@@ -230,6 +279,66 @@ export class MemoryPhotos implements PhotoStore {
   }
   async exists(key: string) {
     return this.objects.has(key);
+  }
+}
+
+/** A map over the keys under `prefix` in another map, with the prefix taken off. */
+class PrefixedMap<V> {
+  constructor(
+    private readonly inner: Map<string, V>,
+    private readonly prefix: string,
+  ) {}
+  get(key: string) {
+    return this.inner.get(this.prefix + key);
+  }
+  set(key: string, value: V) {
+    this.inner.set(this.prefix + key, value);
+    return this;
+  }
+  has(key: string) {
+    return this.inner.has(this.prefix + key);
+  }
+  delete(key: string) {
+    return this.inner.delete(this.prefix + key);
+  }
+  *keys() {
+    for (const key of this.inner.keys()) {
+      if (key.startsWith(this.prefix)) yield key.slice(this.prefix.length);
+    }
+  }
+  get size() {
+    return [...this.keys()].length;
+  }
+}
+
+/**
+ * One family's photo store, as wiring builds it (`familyPhotos` over the
+ * shared bucket); `objects` shows its own objects with their family keys.
+ */
+export class FamilyPhotosView implements PhotoStore {
+  readonly objects: PrefixedMap<{ bytes: Uint8Array; contentType: string }>;
+  private readonly scoped: PhotoStore;
+  constructor(bucket: MemoryPhotos, familyId: string) {
+    this.scoped = familyPhotos(bucket, familyId);
+    this.objects = new PrefixedMap(bucket.objects, familyPrefix(familyId));
+  }
+  put(key: string, bytes: Uint8Array, contentType: string) {
+    return this.scoped.put(key, bytes, contentType);
+  }
+  delete(key: string) {
+    return this.scoped.delete(key);
+  }
+  presign(key: string, ttl: number) {
+    return this.scoped.presign(key, ttl);
+  }
+  presignPut(key: string, contentType: string, sha256: string, ttl: number) {
+    return this.scoped.presignPut(key, contentType, sha256, ttl);
+  }
+  get(key: string) {
+    return this.scoped.get(key);
+  }
+  exists(key: string) {
+    return this.scoped.exists(key);
   }
 }
 
@@ -558,6 +667,7 @@ export class MemoryLogger implements Logger {
 export function deviceRecord(overrides: Partial<DeviceRecord> = {}): DeviceRecord {
   return {
     id: "0123456789abcdef",
+    familyId: HOME,
     name: "Kitchen",
     role: "device",
     secretHash: "0".repeat(64),
@@ -581,21 +691,36 @@ export const FAMILY: Settings = {
   sharedCalendarIds: ["family@cal"],
   sleep: null,
   slideshowFolderId: null,
+  today: null,
 };
 
-/** A full set of services over in-memory fakes. */
-export function fakeWorld(settings: Settings | null = structuredClone(FAMILY)) {
+/** The family fakeWorld sets up, and the one httpEvent's frame belongs to. */
+export const HOME = "oak";
+
+/** Fakes and services for one family, over the world's shared stores. */
+function fakeFamily(
+  familyId: string,
+  settings: Settings | null,
+  shared: {
+    clock: FakeClock;
+    devices: MemoryDevices;
+    bucket: MemoryPhotos;
+    claims: MemoryClaims;
+    snapshots?: MemorySnapshots;
+    signer: LocalSigner;
+    logger: MemoryLogger;
+  },
+) {
   const calendar = new FakeCalendar();
-  const world = {
-    clock: new FakeClock(),
+  const store = {
+    clock: shared.clock,
     settings: new MemorySettings(settings),
     chores: new MemoryChores(),
     notes: new MemoryNotes(),
-    snapshots: new MemorySnapshots(),
+    snapshots: new MemorySnapshots(shared.snapshots),
     completions: new MemoryCompletions(),
-    devices: new MemoryDevices(),
-    photos: new MemoryPhotos(),
-    signer: new LocalSigner(),
+    photos: new FamilyPhotosView(shared.bucket, familyId),
+    signer: shared.signer,
     calendar,
     calendarWriter: new FakeCalendarWriter(calendar),
     counters: new MemoryCounters(),
@@ -611,31 +736,84 @@ export function fakeWorld(settings: Settings | null = structuredClone(FAMILY)) {
     conversions: new MemoryConversions(),
     videos: new FakeVideoQueue(),
     converter: new FakeVideoConverter(),
+    logger: shared.logger,
+  };
+  // What a family's services see: only their own frames and photo objects.
+  const deps = {
+    ...store,
+    devices: familyDevices(shared.devices, familyId),
+    claims: new FamilyClaims(shared.claims, familyId),
+  };
+  const sync = new SyncService(deps);
+  const services: FamilyServices = {
+    bundle: new BundleService(deps),
+    family: new FamilyService(deps),
+    photos: new PhotoService(deps),
+    devices: new DeviceService({
+      ...deps,
+      family: { claims: deps.claims, settings: deps.settings },
+    }),
+    completions: new CompletionService(deps),
+    chores: new ChoreService(deps),
+    events: new EventService({ ...deps, sync }),
+    incidents: new IncidentService(deps),
+    sync,
+    videos: new VideoConvertService(deps),
+    watch: new WatchService(deps),
+  };
+  return { ...store, services };
+}
+
+export type FakeFamily = ReturnType<typeof fakeFamily>;
+
+/**
+ * A full set of services over in-memory fakes, with one family (HOME) set up.
+ * The world's fields are HOME's stores, plus the shared ones (devices, the
+ * photo `bucket`); `home` is HOME's services and `addFamily` makes another.
+ */
+export function fakeWorld(settings: Settings | null = structuredClone(FAMILY)) {
+  const shared = {
+    clock: new FakeClock(),
+    devices: new MemoryDevices(),
+    /** The photo bucket every family's objects are in (`photos` is home's part of it). */
+    bucket: new MemoryPhotos(),
+    claims: new MemoryClaims(),
+    families: new MemoryFamilies(),
+    signer: new LocalSigner(),
     logger: new MemoryLogger(),
     clients: new MemoryOAuthClients(),
     tokens: new FakeTokenVerifier(),
     directory: new MemoryDirectory(),
   };
-  const sync = new SyncService(world);
-  const devices = new DeviceService(world);
-  const services: Services = {
-    bundle: new BundleService(world),
-    family: new FamilyService(world),
-    photos: new PhotoService(world),
-    devices,
-    app: new AppService(world),
-    completions: new CompletionService(world),
-    chores: new ChoreService(world),
-    events: new EventService({ ...world, sync }),
-    incidents: new IncidentService(world),
-    oauth: new OAuthService({ ...world, config: OAUTH }),
-    sync,
-    videos: new VideoConvertService(world),
-    watch: new WatchService(world),
-    signer: world.signer,
-    logger: world.logger,
+  const families = new Map<string, FakeFamily>();
+  const addFamily = (familyId: string, familySettings: Settings | null = null) => {
+    const family = fakeFamily(familyId, familySettings, {
+      ...shared,
+      snapshots: families.get(HOME)?.snapshots,
+    });
+    families.set(familyId, family);
+    shared.families.items.set(familyId, {
+      id: familyId,
+      name: familyId,
+      createdAt: "2026-11-01T00:00:00.000Z",
+    });
+    return family;
   };
-  return { ...world, services };
+  const home = addFamily(HOME, settings);
+  const services: Services = {
+    families: new FamiliesService({ ...shared }),
+    forFamily: (familyId) => {
+      const family = families.get(familyId);
+      if (!family) throw new Error(`test: no family ${familyId}`);
+      return family.services;
+    },
+    credentials: new DeviceService(shared),
+    app: new AppService({ ...shared, photos: shared.bucket, snapshots: home.snapshots }),
+    oauth: new OAuthService({ ...shared, config: OAUTH }),
+    signer: shared.signer,
+    logger: shared.logger,
+  };
+  return { ...shared, ...home, home: home.services, services, addFamily };
 }
 
 export const OAUTH = {
@@ -668,8 +846,8 @@ export class MemoryDirectory implements SignInDirectory {
   async linkGoogle(_pool: string, username: string, subject: string) {
     this.accounts.get(username)?.links.push(subject);
   }
-  /** Groups by `sub`; "parent" has the dashboard role. */
-  groups = new Map<string, string[]>([["parent", ["dashboard"]]]);
+  /** Groups by `sub`; "parent" has the dashboard role in the home family. */
+  groups = new Map<string, string[]>([["parent", ["dashboard", "family-oak"]]]);
   lookups = 0;
   async groupsOf(_pool: string, sub: string) {
     this.lookups++;

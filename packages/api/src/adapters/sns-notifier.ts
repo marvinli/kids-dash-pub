@@ -4,11 +4,16 @@ import type { Logger, Notifier } from "../services/ports";
 /** SNS caps an email subject at 100 characters. */
 const MAX_SUBJECT = 100;
 
-/** Publishes to the alerts topic; its email subscriptions deliver it. */
+/**
+ * Publishes to the alerts topic; its email subscriptions deliver it. Each
+ * message carries a `familyId` attribute, so a family's subscription takes a
+ * filter policy (`{"familyId": ["<id>"]}`) and gets only its own frames'.
+ */
 export class SnsNotifier implements Notifier {
   constructor(
     private readonly client: SNSClient,
     private readonly topicArn: string,
+    private readonly familyId: string,
   ) {}
 
   async send(subject: string, body: string): Promise<void> {
@@ -17,6 +22,7 @@ export class SnsNotifier implements Notifier {
         TopicArn: this.topicArn,
         Subject: subject.slice(0, MAX_SUBJECT),
         Message: body,
+        MessageAttributes: { familyId: { DataType: "String", StringValue: this.familyId } },
       }),
     );
   }

@@ -21,7 +21,7 @@ describe("SyncService", () => {
     ]);
     w.calendar.entries.set("family@cal", [entry("f1", "Pizza night")]);
 
-    const result = await w.services.sync.run();
+    const result = await w.home.sync.run();
 
     expect(result).toEqual({
       calendar: "ok",
@@ -45,7 +45,7 @@ describe("SyncService", () => {
   });
 
   it("skips everything before settings exist", async () => {
-    expect(await fakeWorld(null).services.sync.run()).toEqual({
+    expect(await fakeWorld(null).home.sync.run()).toEqual({
       calendar: "skipped",
       events: 0,
       weather: "skipped",
@@ -65,7 +65,7 @@ describe("SyncService", () => {
       kids: FAMILY.kids.map((k) => ({ ...k, calendarId: null })),
     });
     w.snapshots.calendar = { events: [], syncedAt: "old" };
-    expect(await w.services.sync.run()).toEqual({
+    expect(await w.home.sync.run()).toEqual({
       calendar: "skipped",
       events: 0,
       weather: "skipped",
@@ -83,7 +83,7 @@ describe("SyncService", () => {
     w.snapshots.calendar = { events: [], syncedAt: "old" };
     w.calendar.error = new Error("503");
     w.weather.error = new Error("timeout");
-    expect(await w.services.sync.run()).toEqual({
+    expect(await w.home.sync.run()).toEqual({
       calendar: "failed",
       events: 0,
       weather: "failed",
@@ -99,12 +99,12 @@ describe("SyncService", () => {
 
   it("fetches three new trivia questions once a day, never repeating one", async () => {
     const w = fakeWorld();
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.snapshots.trivia?.date).toBe("2026-11-16");
     expect(w.snapshots.trivia?.questions.map((q) => q.id)).toEqual(["q0", "q1", "q2"]);
     // Later syncs the same day keep today's.
     w.trivia.pool = w.trivia.pool.slice(10);
-    expect((await w.services.sync.run()).trivia).toBe("skipped");
+    expect((await w.home.sync.run()).trivia).toBe("skipped");
     expect(w.snapshots.trivia?.questions.map((q) => q.id)).toEqual(["q0", "q1", "q2"]);
     // The next day: asked ones are skipped even if the source offers them again.
     w.snapshots.trivia = {
@@ -118,7 +118,7 @@ describe("SyncService", () => {
       })),
       ...w.trivia.pool,
     ];
-    expect((await w.services.sync.run()).trivia).toBe("ok");
+    expect((await w.home.sync.run()).trivia).toBe("ok");
     expect(w.snapshots.trivia?.questions.map((q) => q.id)).toEqual(["q10", "q11", "q12"]);
     expect(w.snapshots.trivia?.seen.slice(0, 6)).toEqual(["q10", "q11", "q12", "q0", "q1", "q2"]);
   });
@@ -126,16 +126,16 @@ describe("SyncService", () => {
   it("keeps yesterday's trivia when the source fails or has nothing new", async () => {
     const w = fakeWorld();
     w.trivia.error = new Error("503");
-    expect((await w.services.sync.run()).trivia).toBe("failed");
+    expect((await w.home.sync.run()).trivia).toBe("failed");
     expect(w.snapshots.trivia).toBeNull();
     w.trivia.error = null;
     w.trivia.pool = [];
-    expect((await w.services.sync.run()).trivia).toBe("failed");
+    expect((await w.home.sync.run()).trivia).toBe("failed");
   });
 
   it("fetches today's history and place once a day, taking turns by kind", async () => {
     const w = fakeWorld();
-    const first = await w.services.sync.run();
+    const first = await w.home.sync.run();
     expect([first.history, first.place]).toEqual(["ok", "ok"]);
     // 2026-11-16 is day 20408 since 1970: country, state, city take turns; it is a state day.
     expect(w.snapshots.today?.place?.kind).toBe("state");
@@ -143,14 +143,14 @@ describe("SyncService", () => {
     expect(w.snapshots.today?.history.map((e) => e.year)).toEqual([2011]);
     expect(w.places.listed).toEqual(["state"]);
     // Later syncs keep them; the place list is cached.
-    const again = await w.services.sync.run();
+    const again = await w.home.sync.run();
     expect([again.history, again.place]).toEqual(["skipped", "skipped"]);
     // A new day of the same kind: the one shown is skipped, the list not refetched.
     w.snapshots.today = {
       ...(w.snapshots.today as NonNullable<typeof w.snapshots.today>),
       date: "2026-11-13",
     };
-    await w.services.sync.run();
+    await w.home.sync.run();
     expect(w.snapshots.today?.place?.name).toBe("state 2");
     expect(w.snapshots.today?.placesSeen).toEqual(["state2", "state1"]);
     expect(w.places.listed).toEqual(["state"]);
@@ -160,7 +160,7 @@ describe("SyncService", () => {
     const w = fakeWorld();
     w.history.error = new Error("503");
     w.places.error = new Error("rate limited");
-    const result = await w.services.sync.run();
+    const result = await w.home.sync.run();
     expect([result.history, result.place]).toEqual(["failed", "failed"]);
     // A month-old list still serves while the query service refuses.
     w.snapshots.places.set("state", {
@@ -169,23 +169,23 @@ describe("SyncService", () => {
     });
     w.history.error = null;
     w.history.events = [];
-    const next = await w.services.sync.run();
+    const next = await w.home.sync.run();
     expect([next.history, next.place]).toEqual(["failed", "ok"]);
     expect(w.snapshots.today?.place?.name).toBe("state 3");
     // With no list at all, the error stands.
     w.snapshots.places.clear();
     w.snapshots.today = null;
-    expect((await w.services.sync.run()).place).toBe("failed");
+    expect((await w.home.sync.run()).place).toBe("failed");
   });
 
   it("can refresh the calendar alone, without weather or slides", async () => {
     const w = fakeWorld({ ...FAMILY, slideshowFolderId: "folder" });
     w.calendar.entries.set("family@cal", [entry("f1", "Pizza night")]);
-    expect(await w.services.sync.syncCalendar()).toEqual({ calendar: "ok", events: 1 });
+    expect(await w.home.sync.syncCalendar()).toEqual({ calendar: "ok", events: 1 });
     expect(w.snapshots.calendar?.events.map((e) => e.id)).toEqual(["g-f1"]);
     expect(w.snapshots.weather).toBeNull();
     expect(w.media.listed).toEqual([]);
-    expect(await fakeWorld(null).services.sync.syncCalendar()).toEqual({
+    expect(await fakeWorld(null).home.sync.syncCalendar()).toEqual({
       calendar: "skipped",
       events: 0,
     });
@@ -194,7 +194,7 @@ describe("SyncService", () => {
   it("reports a calendar without credentials as not configured", async () => {
     const w = fakeWorld();
     w.calendar.error = new GoogleNotConfiguredError();
-    expect((await w.services.sync.run()).calendar).toBe("not-configured");
+    expect((await w.home.sync.run()).calendar).toBe("not-configured");
   });
 });
 

@@ -52,6 +52,21 @@ export const DriveFolderId = z
   .trim()
   .regex(/^[A-Za-z0-9_-]{10,100}$/, "a Google Drive folder id");
 
+/**
+ * A column of the Today screen, after the weather: a kid's day, or a live
+ * camera. The camera's address and login are never here: they are set on the
+ * frame itself (it plays the feed from its own network), so a frame without
+ * one shows the column as "no camera on this frame".
+ */
+export const TodayColumn = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("kid"), kidId: Slug }),
+  z.object({ kind: z.literal("camera"), title: z.string().trim().min(1).max(30) }),
+]);
+export type TodayColumn = z.infer<typeof TodayColumn>;
+
+/** Today has room for this many columns beside the weather. */
+export const MAX_TODAY_COLUMNS = 3;
+
 export const Settings = z.object({
   timezone: TimeZone,
   location: Location.nullable().default(null),
@@ -69,8 +84,20 @@ export const Settings = z.object({
    * videos the frame plays when nobody has touched it for a while.
    */
   slideshowFolderId: DriveFolderId.nullable().default(null),
+  /**
+   * Today's columns in order; null shows every kid. Kids left out still have
+   * their week and chores.
+   */
+  today: z.array(TodayColumn).min(1).max(MAX_TODAY_COLUMNS).nullable().default(null),
 });
 export type Settings = z.infer<typeof Settings>;
+
+/** Today's columns: the configured ones naming a kid who exists, else every kid. */
+export function todayColumns(settings: Pick<Settings, "kids" | "today">): TodayColumn[] {
+  if (!settings.today) return settings.kids.map((k) => ({ kind: "kid", kidId: k.id }));
+  const kids = new Set(settings.kids.map((k) => k.id));
+  return settings.today.filter((c) => c.kind === "camera" || kids.has(c.kidId));
+}
 
 export const CHORE_PERIODS = ["morning", "afterSchool", "evening"] as const;
 export const ChorePeriod = z.enum(CHORE_PERIODS);

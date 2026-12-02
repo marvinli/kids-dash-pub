@@ -23,7 +23,7 @@ function world() {
 describe("IncidentService", () => {
   it("stores a frame's outage report, names the frame and logs it", async () => {
     const w = world();
-    const incident = await w.services.incidents.record(KITCHEN, report);
+    const incident = await w.home.incidents.record(KITCHEN, report);
     expect(incident).toMatchObject({
       deviceId: KITCHEN,
       deviceName: "Kitchen frame",
@@ -44,38 +44,34 @@ describe("IncidentService", () => {
 
   it("refuses bad reports, unknown frames and floods", async () => {
     const w = world();
-    await expect(
-      w.services.incidents.record(KITCHEN, { ...report, wifi: "fine" }),
-    ).rejects.toThrow();
-    await expect(w.services.incidents.record("f".repeat(16), report)).rejects.toBeInstanceOf(
+    await expect(w.home.incidents.record(KITCHEN, { ...report, wifi: "fine" })).rejects.toThrow();
+    await expect(w.home.incidents.record("f".repeat(16), report)).rejects.toBeInstanceOf(
       NotFoundError,
     );
     for (let i = 0; i < FRAME_INCIDENTS_PER_HOUR; i++) {
-      await w.services.incidents.record(KITCHEN, report);
+      await w.home.incidents.record(KITCHEN, report);
     }
-    await expect(w.services.incidents.record(KITCHEN, report)).rejects.toBeInstanceOf(
-      RateLimitedError,
-    );
+    await expect(w.home.incidents.record(KITCHEN, report)).rejects.toBeInstanceOf(RateLimitedError);
   });
 
   it("lists newest first without logs, per frame and capped, and returns one with its log", async () => {
     const w = world();
     w.devices.items.set("2".repeat(16), deviceRecord({ id: "2".repeat(16), name: "Nana frame" }));
-    const first = await w.services.incidents.record(KITCHEN, report);
+    const first = await w.home.incidents.record(KITCHEN, report);
     w.clock.current = new Date("2026-11-16T13:00:00Z");
-    const second = await w.services.incidents.record("2".repeat(16), { ...report, log: null });
+    const second = await w.home.incidents.record("2".repeat(16), { ...report, log: null });
 
-    const all = await w.services.incidents.list();
+    const all = await w.home.incidents.list();
     expect(all.map((i) => i.id)).toEqual([second.id, first.id]);
     expect(all[1]).not.toHaveProperty("log");
     expect(all.map((i) => i.logChars)).toEqual([0, 48]);
-    expect((await w.services.incidents.list({ deviceId: KITCHEN })).map((i) => i.id)).toEqual([
+    expect((await w.home.incidents.list({ deviceId: KITCHEN })).map((i) => i.id)).toEqual([
       first.id,
     ]);
-    expect(await w.services.incidents.list({ limit: 1 })).toHaveLength(1);
-    expect(await w.services.incidents.list({ limit: 0 })).toHaveLength(1);
+    expect(await w.home.incidents.list({ limit: 1 })).toHaveLength(1);
+    expect(await w.home.incidents.list({ limit: 0 })).toHaveLength(1);
 
-    expect((await w.services.incidents.get(first.id)).log).toBe(report.log);
-    await expect(w.services.incidents.get("0".repeat(16))).rejects.toBeInstanceOf(NotFoundError);
+    expect((await w.home.incidents.get(first.id)).log).toBe(report.log);
+    await expect(w.home.incidents.get("0".repeat(16))).rejects.toBeInstanceOf(NotFoundError);
   });
 });

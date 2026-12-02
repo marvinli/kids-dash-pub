@@ -244,6 +244,25 @@ export const FrameIncident = z.object({
 });
 export type FrameIncident = z.infer<typeof FrameIncident>;
 
+/**
+ * A family's id: every family's data is kept apart under it, and frames,
+ * people and admin routes belong to exactly one. Slug-shaped, at most 24.
+ */
+export const FamilyId = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,23}$/, "lowercase letters, digits and dashes, max 24");
+export type FamilyId = z.infer<typeof FamilyId>;
+
+/** POST /admin/families: a new, empty family (settings come after). */
+export const FamilyInput = z.object({
+  id: FamilyId,
+  name: z.string().trim().min(1).max(60),
+});
+export type FamilyInput = z.input<typeof FamilyInput>;
+
+export const FamilyInfo = FamilyInput.extend({ createdAt: z.string() });
+export type FamilyInfo = z.infer<typeof FamilyInfo>;
+
 /** Path parameters shared by both APIs. */
 export const KidId = Slug;
 export const ChoreId = Slug;

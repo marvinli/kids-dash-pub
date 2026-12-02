@@ -8,6 +8,7 @@ export interface EventOptions {
   rawBody?: string;
   base64?: boolean;
   role?: "device" | "agent";
+  familyId?: string;
 }
 
 /** A minimal API Gateway HTTP API (payload 2.0) event for a route key. */
@@ -31,7 +32,13 @@ export function httpEvent<E extends APIGatewayProxyEventV2>(
     isBase64Encoded: options.base64 ?? false,
     requestContext: {
       http: { method, path, protocol: "HTTP/1.1", sourceIp: "127.0.0.1", userAgent: "test" },
-      authorizer: { lambda: { deviceId: "0123456789abcdef", role: options.role ?? "device" } },
+      authorizer: {
+        lambda: {
+          deviceId: "0123456789abcdef",
+          role: options.role ?? "device",
+          familyId: options.familyId ?? "oak",
+        },
+      },
     },
   } as unknown as E;
 }

@@ -1,6 +1,7 @@
 import type { BundleChore, BundleKid, DashboardBundle, Owner, WeekDay } from "@kids-dash/core";
 import { html, type Raw } from "../html";
 import { PALETTES } from "../theme";
+import type { CameraState } from "./camera";
 
 export type Screen = "today" | "week" | "chores";
 
@@ -23,6 +24,8 @@ export interface ViewContext {
   jokeNew?: boolean;
   /** Today's trivia has not been started yet. */
   triviaNew?: boolean;
+  /** What the shell last said about this frame's camera (a camera column shows it). */
+  camera?: CameraState;
 }
 
 export function avatar(

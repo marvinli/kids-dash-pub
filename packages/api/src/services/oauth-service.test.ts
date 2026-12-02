@@ -52,6 +52,13 @@ describe("OAuthService", () => {
     });
     expect(local.client_id).toBe("client-2");
     expect(local.client_name).toMatch(/^mcp-[0-9a-f]{16}$/);
+    // The Gemini app's custom apps sign in through Google's redirector.
+    const gemini = await w.services.oauth.register({
+      redirect_uris: [
+        "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1234567890-api_example_com",
+      ],
+    });
+    expect(gemini.client_id).toBe("client-3");
   });
 
   it("refuses other redirect URIs, bad metadata and too many clients", async () => {
@@ -61,6 +68,9 @@ describe("OAuthService", () => {
       "https://claude.ai.evil.example/api/mcp/auth_callback",
       "http://claude.ai/api/mcp/auth_callback",
       "http://127.0.0.1:8080/callback",
+      "https://oauth-redirect.googleusercontent.com/elsewhere",
+      "https://oauth-redirect.googleusercontent.com/r/x?next=https://evil.example",
+      "https://oauth-redirect.googleusercontent.com.evil.example/r/x",
     ]) {
       await expect(w.services.oauth.register({ redirect_uris: [uri] })).rejects.toBeInstanceOf(
         InvalidRedirectError,
@@ -78,11 +88,23 @@ describe("OAuthService", () => {
     expect(w.clients.clients).toHaveLength(MAX_CLIENTS + 1);
   });
 
-  it("authenticates sign-ins as agents and nothing else", async () => {
+  it("authenticates sign-ins as agents of their family and nothing else", async () => {
     const w = fakeWorld();
     expect(await w.services.oauth.authenticate("Bearer jwt.parent.sig")).toEqual({
       id: "oauth:parent",
       role: "agent",
+      familyId: "oak",
+    });
+    // The role without a family, two families, or a malformed family group.
+    w.directory.groups.set("nofamily", ["dashboard"]);
+    w.directory.groups.set("two", ["dashboard", "family-oak", "family-rivera"]);
+    w.directory.groups.set("odd", ["dashboard", "family-Not_Valid"]);
+    w.directory.groups.set("aunt", ["dashboard", "family-rivera", "other"]);
+    for (const who of ["nofamily", "two", "odd"]) {
+      expect(await w.services.oauth.authenticate(`Bearer jwt.${who}.sig`)).toBeNull();
+    }
+    expect(await w.services.oauth.authenticate("Bearer jwt.aunt.sig")).toMatchObject({
+      familyId: "rivera",
     });
     expect(await w.services.oauth.authenticate("Bearer jwt.parent.bad")).toBeNull();
     // A valid sign-in without the role, or with no account behind it.
@@ -90,7 +112,7 @@ describe("OAuthService", () => {
     expect(await w.services.oauth.authenticate("Bearer jwt.guest.sig")).toBeNull();
     expect(await w.services.oauth.authenticate("Bearer jwt.ghost.sig")).toBeNull();
     expect(await w.services.oauth.authenticate(undefined)).toBeNull();
-    const { token } = await w.services.devices.register({ name: "Duet", role: "agent" });
+    const { token } = await w.home.devices.register({ name: "Duet", role: "agent" });
     expect(await w.services.oauth.authenticate(`Bearer ${token}`)).toBeNull();
   });
 

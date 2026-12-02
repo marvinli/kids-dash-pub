@@ -49,6 +49,8 @@ final class OutagePolicy {
     /** The wait after a reload before the next; it doubles with each reload that fails, up to MAX_RELOAD_GAP_MS. */
     static final long RELOAD_RETRY_MS = 60_000L;
     static final long MAX_RELOAD_GAP_MS = 10 * 60_000L;
+    /** A reload still running this long after it started has hung (it has a 60 s timeout). */
+    static final long RELOAD_STUCK_MS = 3 * 60_000L;
     /** How long a reload gets to bring the Wi-Fi back before a reboot is allowed. */
     static final long RELOAD_SETTLE_MS = 3 * 60_000L;
     /** A scan result older than this does not count as a network seen now. */
@@ -122,6 +124,26 @@ final class OutagePolicy {
             return false;
         }
         return sinceReloadMs < 0 || sinceReloadMs >= reloadGap(failedReloads);
+    }
+
+    /**
+     * Whether to switch Wi-Fi back on now. The frame has nothing to show
+     * without it, and a reload cut short leaves it switched off, a setting
+     * that survives power cycles. Not mid-reload (the reload switches it off
+     * on purpose) and not while Wi-Fi settings are open (a person is changing it).
+     */
+    static boolean shouldEnableWifi(boolean enabled, boolean reloading, boolean changingWifi) {
+        return !enabled && !reloading && !changingWifi;
+    }
+
+    /**
+     * Whether a reload that started `sinceReloadMs` ago and has not returned
+     * is stuck. It runs under a 60 s timeout, so RELOAD_STUCK_MS later it has
+     * hung; the watchdog stops waiting for it instead of freezing for the
+     * rest of the outage.
+     */
+    static boolean reloadStuck(long sinceReloadMs) {
+        return sinceReloadMs >= RELOAD_STUCK_MS;
     }
 
     /** The states the watchdog acts on: not "unknown" (no evidence) and not connected. */

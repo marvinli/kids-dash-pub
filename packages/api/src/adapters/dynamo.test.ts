@@ -1,4 +1,4 @@
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { ConditionalCheckFailedException, DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
   DeleteCommand,
   DynamoDBDocumentClient,
@@ -13,9 +13,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { FAMILY } from "../../test/fakes";
 import {
   DynamoChoreStore,
+  DynamoClaimStore,
   DynamoCompletionStore,
   DynamoCounterStore,
   DynamoDeviceStore,
+  DynamoFamilyStore,
   DynamoFrameWatchStore,
   DynamoIncidentStore,
   DynamoNoteStore,
@@ -293,6 +295,7 @@ describe("devices", () => {
     const store = new DynamoDeviceStore(table);
     const device = {
       id: "0123456789abcdef",
+      familyId: "oak",
       name: "Frame",
       role: "device" as const,
       secretHash: "h",
@@ -330,6 +333,7 @@ describe("devices", () => {
     ddb.on(GetCommand).resolves({ Item: { data: legacy } });
     expect(await store.get(legacy.id)).toEqual({
       ...legacy,
+      familyId: "",
       role: "device",
       settings: { slideshowFolderId: null, greetingName: null },
       appVersion: null,
@@ -438,5 +442,129 @@ describe("DynamoVideoConversionStore", () => {
     await expect(
       store.putConversion("f", "v", { state: "done", at: "x", attempts: -1 }),
     ).rejects.toThrow();
+  });
+});
+
+const conditionFailed = () => new ConditionalCheckFailedException({ message: "no", $metadata: {} });
+
+describe("family partitions", () => {
+  it("puts a family's rows under FAM#<id># and nothing else's", async () => {
+    const own = table.forFamily("rivera");
+    ddb.on(GetCommand).resolves({});
+    ddb.on(PutCommand).resolves({});
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    ddb.on(DeleteCommand).resolves({});
+    ddb.on(UpdateCommand).resolves({ Attributes: { n: 1 } });
+    await new DynamoSettingsStore(own).get();
+    await new DynamoChoreStore(own).put(chore);
+    await new DynamoNoteStore(own).listBetween("2026-11-01", "2026-11-02");
+    await new DynamoCompletionStore(own).set("2026-11-16", "maya", "bed", false);
+    await new DynamoCounterStore(own).increment("k", new Date("2026-11-16T13:00:00Z"));
+    const pks = [
+      ...ddb.commandCalls(GetCommand).map((c) => c.args[0].input.Key?.pk),
+      ...ddb.commandCalls(PutCommand).map((c) => c.args[0].input.Item?.pk),
+      ...ddb
+        .commandCalls(QueryCommand)
+        .map((c) => c.args[0].input.ExpressionAttributeValues?.[":pk"]),
+      ...ddb.commandCalls(DeleteCommand).map((c) => c.args[0].input.Key?.pk),
+      ...ddb.commandCalls(UpdateCommand).map((c) => c.args[0].input.Key?.pk),
+    ];
+    expect(pks).toEqual([
+      "FAM#rivera#SETTINGS",
+      "FAM#rivera#CHORE",
+      "FAM#rivera#NOTE",
+      "FAM#rivera#DONE#2026-11-16",
+      "FAM#rivera#COUNTER",
+    ]);
+    expect(() => own.forFamily("other")).toThrow(/already scoped/);
+  });
+
+  it("keeps the app release and place lists shared, the rest per family", async () => {
+    const snapshots = new DynamoSnapshotStore(table.forFamily("rivera"), table);
+    ddb.on(GetCommand).resolves({});
+    await snapshots.getApp();
+    await snapshots.getPlaces("country");
+    await snapshots.getCalendar();
+    await snapshots.getTrivia();
+    expect(ddb.commandCalls(GetCommand).map((c) => c.args[0].input.Key)).toEqual([
+      { pk: "SNAPSHOT", sk: "APP" },
+      { pk: "SNAPSHOT", sk: "PLACES#country" },
+      { pk: "FAM#rivera#SNAPSHOT", sk: "CALENDAR" },
+      { pk: "FAM#rivera#SNAPSHOT", sk: "TRIVIA" },
+    ]);
+  });
+
+  it("refuses to keep credentials in a family partition (tokens are found by id)", () => {
+    expect(() => new DynamoDeviceStore(table.forFamily("rivera"))).toThrow(/shared/);
+  });
+});
+
+describe("DynamoFamilyStore", () => {
+  const family = { id: "rivera", name: "Riveras", createdAt: "2026-11-25T00:00:00.000Z" };
+
+  it("creates a family once, and reads and lists them", async () => {
+    const store = new DynamoFamilyStore(table);
+    ddb.on(PutCommand).resolvesOnce({}).rejectsOnce(conditionFailed());
+    expect(await store.create(family)).toBe(true);
+    expect(await store.create(family)).toBe(false);
+    expect(ddb.commandCalls(PutCommand)[0]?.args[0].input).toMatchObject({
+      Item: { pk: "FAMILY", sk: "rivera", data: family },
+      ConditionExpression: "attribute_not_exists(pk)",
+    });
+    ddb
+      .on(GetCommand)
+      .resolvesOnce({ Item: { data: family } })
+      .resolvesOnce({});
+    expect(await store.get("rivera")).toEqual(family);
+    expect(await store.get("nobody")).toBeNull();
+    ddb.on(QueryCommand).resolves({ Items: [{ data: family }] });
+    expect(await store.list()).toEqual([family]);
+  });
+
+  it("passes on other errors", async () => {
+    ddb.on(PutCommand).rejects(new Error("throttled"));
+    await expect(
+      new DynamoFamilyStore(table).create({ id: "x", name: "X", createdAt: "c" }),
+    ).rejects.toThrow("throttled");
+  });
+});
+
+describe("DynamoClaimStore", () => {
+  it("claims a free resource or one the family holds, and refuses another family's", async () => {
+    const store = new DynamoClaimStore(table);
+    ddb.on(PutCommand).resolvesOnce({}).rejectsOnce(conditionFailed());
+    expect(await store.claim("calendar:a@cal", "oak")).toBe(true);
+    expect(await store.claim("calendar:a@cal", "rivera")).toBe(false);
+    expect(ddb.commandCalls(PutCommand)[0]?.args[0].input).toMatchObject({
+      Item: { pk: "CLAIM", sk: "calendar:a@cal", data: { familyId: "oak" } },
+      ConditionExpression: "attribute_not_exists(pk) OR #d.familyId = :family",
+      ExpressionAttributeValues: { ":family": "oak" },
+    });
+    ddb.on(PutCommand).rejects(new Error("throttled"));
+    await expect(store.claim("calendar:b@cal", "oak")).rejects.toThrow("throttled");
+  });
+
+  it("releases only its own claims", async () => {
+    const store = new DynamoClaimStore(table);
+    ddb.on(DeleteCommand).resolvesOnce({}).rejectsOnce(conditionFailed());
+    await store.release("folder:F", "oak");
+    await store.release("folder:F", "rivera");
+    expect(ddb.commandCalls(DeleteCommand)[0]?.args[0].input).toMatchObject({
+      Key: { pk: "CLAIM", sk: "folder:F" },
+      ConditionExpression: "#d.familyId = :family",
+    });
+    ddb.on(DeleteCommand).rejects(new Error("throttled"));
+    await expect(store.release("folder:F", "oak")).rejects.toThrow("throttled");
+  });
+
+  it("lists what one family holds", async () => {
+    ddb.on(QueryCommand).resolves({
+      Items: [
+        { sk: "calendar:a@cal", data: { familyId: "oak" } },
+        { sk: "folder:F", data: { familyId: "rivera" } },
+        { sk: "junk", data: {} },
+      ],
+    });
+    expect(await new DynamoClaimStore(table).listFor("oak")).toEqual(["calendar:a@cal"]);
   });
 });

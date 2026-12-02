@@ -7,7 +7,7 @@ const DEVICE = "0123456789abcdef";
 
 function setup(settings?: Parameters<typeof fakeWorld>[0]) {
   const w = settings === undefined ? fakeWorld() : fakeWorld(settings);
-  const add = (input: unknown) => w.services.chores.addFromFrame(DEVICE, input);
+  const add = (input: unknown) => w.home.chores.addFromFrame(DEVICE, input);
   return { w, add };
 }
 

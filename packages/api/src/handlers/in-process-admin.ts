@@ -4,11 +4,11 @@ import type { HttpResult } from "./http";
 import { ADMIN_ROUTES } from "./routes";
 
 /**
- * Admin routes an agent may never reach, whatever tools exist: managing frames
- * and their credentials, and publishing the app frames install, stay with
- * people holding AWS credentials.
+ * What an agent may reach: its own family's routes, except managing frames
+ * and their credentials. The family registry, the app frames install, art
+ * and the signing key stay with people holding AWS credentials.
  */
-const AGENT_FORBIDDEN = /^\w+ \/admin\/(devices|app)(\/|$)/;
+const AGENT_ALLOWED = /^\w+ \/admin\/families\/\{familyId\}\/(?!devices(\/|$))/;
 
 export interface RouteMatch {
   routeKey: string;
@@ -48,6 +48,8 @@ export class InProcessAdmin implements AdminTransport {
   constructor(
     private readonly handle: (event: AdminEvent) => Promise<HttpResult>,
     private readonly caller: string,
+    /** The only family this caller may manage. */
+    private readonly familyId: string,
   ) {}
 
   async request<T = unknown>(
@@ -58,7 +60,9 @@ export class InProcessAdmin implements AdminTransport {
     const url = new URL(path, "https://in-process.invalid");
     const match = matchRoute(method, url.pathname);
     if (!match) throw new AdminApiError(404, { error: "not_found" });
-    if (AGENT_FORBIDDEN.test(match.routeKey)) throw new AdminApiError(403, { error: "forbidden" });
+    if (!AGENT_ALLOWED.test(match.routeKey) || match.pathParameters.familyId !== this.familyId) {
+      throw new AdminApiError(403, { error: "forbidden" });
+    }
     const query = Object.fromEntries(
       Object.entries(options.query ?? {}).filter((e): e is [string, string] => e[1] !== undefined),
     );
